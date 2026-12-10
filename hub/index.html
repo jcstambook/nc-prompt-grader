@@ -19,28 +19,53 @@
       <div id="start-panel" hidden>
         <p>Start a new tournament using the current champion. A scheduled run starts daily at 13:17 UTC when no run is active.</p>
         <form id="start">
+          <label for="mode">Generation source</label>
+          <select id="mode"><option value="automatic">Automatic · GitHub Models</option><option value="neuralconsult">NeuralConsult · Bring your own set</option></select>
           <label for="count">Questions per prompt</label>
-          <select id="count"><option value="6">6 · Full panel</option><option value="3">3 · Short pilot</option></select>
+          <select id="count"><option value="3">3 per prompt</option><option value="6">6 per prompt</option></select>
           <button type="submit">Start run</button>
         </form>
       </div>
       <div id="job-panel" hidden>
         <p id="job-title" class="job-title"></p>
         <p id="job-help"></p>
-        <button type="button" id="copy-job">Copy prompt</button>
-        <details class="prompt">
-          <summary>View prompt</summary>
+        <details id="manual-job" class="prompt">
+          <summary id="manual-summary">Manual response</summary>
+          <p id="manual-help"></p>
+          <button type="button" id="copy-job">Copy prompt</button>
           <textarea id="job-preview" readonly rows="8" aria-label="Prompt to copy"></textarea>
-        </details>
-        <form id="response">
+          <form id="response">
           <label for="answer">Paste the full response</label>
           <textarea id="answer" rows="5" placeholder="JSON response or a complete JSON code block" required></textarea>
-          <div class="row">
             <button type="submit">Submit response</button>
-            <button type="button" id="cancel" class="quiet">Cancel run</button>
-          </div>
-        </form>
+          </form>
+        </details>
+        <button type="button" id="cancel" class="quiet">Cancel run</button>
       </div>
+    </section>
+    <section aria-labelledby="intake-heading">
+      <div class="row"><h2 id="intake-heading">Grade a question set</h2><span id="intake-state" class="badge">Ready</span></div>
+      <p>Import JSON with the exact prompt and questions. The next hourly check grades the set automatically.</p>
+      <form id="intake">
+        <label for="set-file">Question set JSON file</label>
+        <input id="set-file" type="file" accept=".json,application/json">
+        <label for="set-data">Or paste question set JSON</label>
+        <textarea id="set-data" rows="4" placeholder='{"source":"NeuralConsult","label":"Renal physiology","prompt":"Exact prompt…","items":[…]}'></textarea>
+        <div class="actions">
+          <button type="submit">Queue for grading</button>
+          <button type="button" id="copy-conversion" class="quiet">Copy PDF-to-JSON instructions</button>
+        </div>
+      </form>
+      <details id="intake-job" hidden>
+        <summary>Manual grader response</summary>
+        <button type="button" id="copy-intake" class="quiet">Copy grader prompt</button>
+        <form id="intake-response">
+          <label for="intake-answer">Paste the grader response JSON</label>
+          <textarea id="intake-answer" rows="4" required></textarea>
+          <button type="submit">Submit response</button>
+        </form>
+      </details>
+      <div id="intake-results"></div>
     </section>
     <section aria-labelledby="results-heading">
       <h2 id="results-heading">Leaderboard and practice sets</h2>

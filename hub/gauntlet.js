@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 let state;
 let busy = false;
 let lastToken;
+let intakeToken;
 const guidance = {
   generator: 'Paste this prompt into a fresh NeuralConsult generation session, then copy the full response including the keyed explanations.',
   solver: 'Use a fresh model conversation for the blind solve. Give it only this prompt.',
@@ -89,18 +90,56 @@ function question(item, parent) {
   for (const [letter, explanation] of Object.entries(item.distractors)) el('p', letter + ' · ' + explanation, key);
 }
 
+const modeLabel = mode => mode === 'automatic' ? 'GitHub Models' : 'NeuralConsult';
+const conversion = `Transcribe this exported question-set PDF as JSON. I’ll supply the exact prompt I used separately. Return a single JSON object with keys source ("NeuralConsult"), label, prompt (copy my exact prompt verbatim), and items. Each item needs slot (starting at 1), stem, columns ([] unless the original uses four arrow-table headings), and options (object with the original A–E letter labels and text). Also include answer (original keyed letter, or null), explanation (verbatim, or null), and distractors (object keyed by wrong answer letters, with only explanations actually present in the export). Copy numbers, units, arrows, and wording exactly. Never infer a missing answer or rationale. If a necessary graph or figure cannot be faithfully transcribed, flag that item separately for manual review.`;
+
+function showIntake() {
+  const queued = state.intake;
+  $('intake-state').textContent = queued ? queued.label + ' · ' + queued.job.role : 'Ready';
+  $('intake-job').hidden = !queued;
+  if (intakeToken !== queued?.job.token) {
+    intakeToken = queued?.job.token;
+    $('intake-answer').value = '';
+  }
+  const results = $('intake-results');
+  results.replaceChildren();
+  for (const set of state.imported || []) {
+    const report = el('details', undefined, el('article', undefined, results));
+    report.open = set === state.imported[0];
+    el('summary', `${set.label} · ${set.qualified}/${set.slots} at quality target`, report);
+    el('p', `${set.source} · ${set.valid} valid · mean quality score ${set.mean.toFixed(1)}`, report);
+    button('Download set and original prompt', () => {
+      const { source, label, prompt, items } = set;
+      download('question-set-' + set.id + '.json', { source, label, prompt, items });
+    }, report);
+    const original = el('details', undefined, report);
+    el('summary', 'Original generation prompt', original);
+    el('pre', set.prompt, original);
+    for (const item of set.findings) {
+      const detail = el('details', undefined, report);
+      el('summary', 'Question ' + item.slot + ' · quality ' + item.grade, detail);
+      if (item.errors.length) el('p', item.errors.map(error => error.replaceAll('_', ' ')).join(', '), detail);
+      if (item.evidence) el('p', item.evidence, detail);
+      if (item.repair) el('p', item.repair, detail);
+    }
+  }
+}
+
 function showResults() {
   $('champion').replaceChildren();
-  const label = el('p', 'Current champion · ' + state.champion.name, $('champion'));
-  label.className = 'job-title';
-  button('Copy champion prompt', () => copy(state.champion.prompt), $('champion'));
+  for (const [mode, champ] of Object.entries(state.champions || { neuralconsult: state.champion })) {
+    const row = el('div', undefined, $('champion'));
+    row.className = 'row';
+    el('p', modeLabel(mode) + ' champion · ' + champ.name, row).className = 'job-title';
+    button('Copy ' + modeLabel(mode) + ' champion prompt', () => copy(champ.prompt), row);
+  }
   const history = $('history');
   history.replaceChildren();
   if (!state.history.length) el('p', 'Completed runs will appear here.', history).className = 'muted';
   for (const run of state.history) {
     const pane = el('details', undefined, el('article', undefined, history));
     pane.open = run === state.history[0];
-    el('summary', 'Run ' + run.number + ' · ' + new Date(run.finished).toLocaleDateString(), pane);
+    el('summary', 'Run ' + run.number + ' · ' + modeLabel(run.mode) + ' · ' + new Date(run.finished).toLocaleDateString(), pane);
     el('p', (run.promoted ? 'Promoted ' : 'Retained ') + run.selected + ' as champion. Holdout leader · ' + run.leader, pane);
     if (run.items.length) el('p', 'Practice set · ' + run.practiceSource, pane);
     el('h3', 'Holdout results', pane);
@@ -139,12 +178,20 @@ function render(next) {
   }
   if (job) {
     $('job-title').textContent = 'Step ' + (job.completedJobs + 1) + ' · ' + job.role + (job.candidate ? ' · ' + job.candidate : '');
-    $('job-help').textContent = guidance[job.role];
+    const needsSet = job.role === 'generator' && job.mode !== 'automatic';
+    $('job-help').textContent = needsSet ? guidance.generator : 'Automatic processing resumes at the next scheduled check.';
+    $('manual-summary').textContent = needsSet ? 'NeuralConsult prompt and response' : 'Manual override';
+    $('manual-help').textContent = needsSet ? '' : guidance[job.role];
+    if ($('manual-job').dataset.token !== job.token) {
+      $('manual-job').open = needsSet;
+      $('manual-job').dataset.token = job.token;
+    }
     $('job-preview').value = job.text;
   }
   $('student-status').textContent = state.performance.cohort
     ? 'Active cohort · ' + state.performance.cohort + ' · ' + state.performance.referenceCount + ' reference questions'
     : 'No student results imported yet.';
+  showIntake();
   showResults();
 }
 
@@ -174,7 +221,7 @@ $('refresh').addEventListener('click', () => update());
 $('copy-job').addEventListener('click', () => copy(state.pending.text));
 $('start').addEventListener('submit', event => {
   event.preventDefault();
-  update({ action: 'start', count: Number($('count').value) }, 'Run started.');
+  update({ action: 'start', mode: $('mode').value, count: Number($('count').value) }, 'Run started.');
 });
 $('response').addEventListener('submit', event => {
   event.preventDefault();
@@ -184,6 +231,24 @@ $('cancel').addEventListener('click', () => {
   if (window.confirm('Cancel this tournament and discard its unfinished results?')) {
     update({ action: 'cancel', token: state.pending.token }, 'Run canceled.');
   }
+});
+$('copy-conversion').addEventListener('click', () => copy(conversion));
+$('copy-intake').addEventListener('click', () => copy(state.intake.job.text));
+$('intake').addEventListener('submit', async event => {
+  event.preventDefault();
+  try {
+    const raw = $('set-data').value.trim() || await $('set-file').files[0]?.text() || '';
+    const data = JSON.parse(raw.replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1'));
+    if (data && !Array.isArray(data) && typeof data === 'object') {
+      await update({ ...data, action: 'import' }, 'Set queued for automatic grading.');
+      return;
+    }
+  } catch { /* Report a single format error for paste and file intake. */ }
+  notice('Provide a valid JSON question set with its original prompt.', true);
+});
+$('intake-response').addEventListener('submit', event => {
+  event.preventDefault();
+  update({ action: 'submit', token: state.intake.job.token, response: $('intake-answer').value }, 'Response saved.');
 });
 $('performance').addEventListener('submit', event => {
   event.preventDefault();
