@@ -49,6 +49,10 @@ function download(filename, data) {
   setTimeout(() => URL.revokeObjectURL(href), 1000);
 }
 
+const savedSlots = job => job.totalSlots > job.remainingSlots?.length
+  ? ` · ${job.totalSlots - job.remainingSlots.length}/${job.totalSlots} saved`
+  : '';
+
 function board(rows, parent) {
   const wrap = el('div', undefined, parent);
   wrap.className = 'table-scroll';
@@ -61,9 +65,24 @@ function board(rows, parent) {
   const body = el('tbody', undefined, table);
   for (const row of rows) {
     const tr = el('tr', undefined, body);
-    const notes = Object.entries(row.failures).sort((a, b) => b[1] - a[1]).slice(0, 3)
+    const failures = { ...row.failures };
+    if (row.construction) {
+      delete failures.invalid_or_missing_item;
+      for (const [problem, count] of Object.entries(row.construction)) {
+        const label = problem === 'invalid_or_missing_item' ? problem : problem + ' format';
+        failures[label] = count;
+      }
+    }
+    const notes = Object.entries(failures).sort((a, b) => b[1] - a[1]).slice(0, 3)
       .map(([key, count]) => key.replaceAll('_', ' ') + ' (' + count + ')').join(', ');
-    for (const value of [row.name, row.qualified + '/' + row.slots, row.lowerQuartile, row.mean.toFixed(1), row.valid, notes || '—']) el('td', value, tr);
+    const prompt = el('td', row.name, tr);
+    if (row.experiment) {
+      const method = el('details', undefined, prompt);
+      const author = row.experiment.source === 'rewriter' ? 'Modeler' : 'Built-in strategy';
+      el('summary', author + ' · ' + row.experiment.target.replaceAll('_', ' '), method);
+      el('p', row.experiment.verification, method);
+    }
+    for (const value of [row.qualified + '/' + row.slots, row.lowerQuartile, row.mean.toFixed(1), row.valid, notes || '—']) el('td', value, tr);
   }
 }
 
@@ -90,12 +109,12 @@ function question(item, parent) {
   for (const [letter, explanation] of Object.entries(item.distractors)) el('p', letter + ' · ' + explanation, key);
 }
 
-const modeLabel = mode => mode === 'automatic' ? 'GitHub Models' : 'NeuralConsult';
+const modeLabel = mode => mode === 'automatic' ? 'Automatic models' : 'NeuralConsult';
 const conversion = `Transcribe this exported question-set PDF as JSON. I’ll supply the exact prompt I used separately. Return a single JSON object with keys source ("NeuralConsult"), label, prompt (copy my exact prompt verbatim), and items. Each item needs slot (starting at 1), stem, columns ([] unless the original uses four arrow-table headings), and options (object with the original A–E letter labels and text). Also include answer (original keyed letter, or null), explanation (verbatim, or null), and distractors (object keyed by wrong answer letters, with only explanations actually present in the export). Copy numbers, units, arrows, and wording exactly. Never infer a missing answer or rationale. If a necessary graph or figure cannot be faithfully transcribed, flag that item separately for manual review.`;
 
 function showIntake() {
   const queued = state.intake;
-  $('intake-state').textContent = queued ? queued.label + ' · ' + queued.job.role : 'Ready';
+  $('intake-state').textContent = queued ? queued.label + ' · ' + queued.job.role + savedSlots(queued.job) : 'Ready';
   $('intake-job').hidden = !queued;
   if (intakeToken !== queued?.job.token) {
     intakeToken = queued?.job.token;
@@ -141,6 +160,7 @@ function showResults() {
     pane.open = run === state.history[0];
     el('summary', 'Run ' + run.number + ' · ' + modeLabel(run.mode) + ' · ' + new Date(run.finished).toLocaleDateString(), pane);
     el('p', (run.promoted ? 'Promoted ' : 'Retained ') + run.selected + ' as champion. Holdout leader · ' + run.leader, pane);
+    if (run.decision) el('p', run.decision, pane).className = 'muted';
     if (run.items.length) el('p', 'Practice set · ' + run.practiceSource, pane);
     el('h3', 'Holdout results', pane);
     board(run.rounds.at(-1), pane);
@@ -177,7 +197,8 @@ function render(next) {
     lastToken = job?.token;
   }
   if (job) {
-    $('job-title').textContent = 'Step ' + (job.completedJobs + 1) + ' · ' + job.role + (job.candidate ? ' · ' + job.candidate : '');
+    $('job-title').textContent = 'Step ' + (job.completedJobs + 1) + ' · ' + job.role +
+      (job.candidate ? ' · ' + job.candidate : '') + savedSlots(job);
     const needsSet = job.role === 'generator' && job.mode !== 'automatic';
     $('job-help').textContent = needsSet ? guidance.generator : 'Automatic processing resumes at the next scheduled check.';
     $('manual-summary').textContent = needsSet ? 'NeuralConsult prompt and response' : 'Manual override';
