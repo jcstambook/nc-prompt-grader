@@ -2,6 +2,10 @@
 
 Run a prompt tournament to produce original, tightly discriminating USMLE Step 1 physiology questions. The hard constraints are modeled on the structure of demanding Costanzo BRS exercises. Prompts earn points from the questions they produce.
 
+## Use the hosted app
+
+Open [Prompt Gauntlet in Via Hesed](https://via-hesed.org/#nc-prompt-grader) to start or resume a run, paste responses, inspect the leaderboard, and import aggregate student outcomes. The browser source lives in `hub/`. The private Via Hesed repository hosts the worker, student calibration, and scheduled runner.
+
 ## Run with NeuralConsult
 
 Requires Python 3.10+ and a NeuralConsult generation interface that accepts custom instructions. Clone this repository and run:
@@ -40,7 +44,7 @@ The default URL is `https://api.openai.com/v1`. To use another OpenAI-compatible
 - The two leading strategies advance. The rewriter sees their failure patterns and proposes a repair, a different generation procedure, and a blend of the parents. Each new strategy has to generate a fresh set under the same contract. The final two compete on a held-out topic panel alongside the baseline. Reused stems and matching audited mechanism fingerprints from development are rejected in the holdout.
 - The leaderboard prioritizes the number of questions meeting the target, then the lower quartile, average and validity count across all assigned slots. The default target of 99/100 requires the highest rating on all five dimensions. A candidate qualifies as the winner when at least 80% of its holdout slots reach the target. The report still names the leader if the field falls short.
 
-The 99/100 threshold measures structural difficulty under the rubric. Estimating a learner difficulty percentile requires observed learner results.
+The 99/100 rubric threshold measures structural question quality. The separate 99th-percentile student difficulty goal uses observed first-attempt miss rates compared with a reference bank. The hosted app reports both measures.
 
 ## Outputs
 

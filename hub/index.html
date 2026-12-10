@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prompt Gauntlet · Via Hesed</title>
+  <link rel="stylesheet" href="./gauntlet.css">
+  <script type="module" src="./gauntlet.js"></script>
+</head>
+<body>
+  <main>
+    <header class="masthead">
+      <div><p class="eyebrow">Study / USMLE Step 1 physiology</p><h1>Prompt Gauntlet</h1></div>
+      <button type="button" id="refresh" class="quiet">Refresh</button>
+    </header>
+    <p id="message" role="status" aria-live="polite"></p>
+    <section aria-labelledby="run-heading">
+      <div class="row"><h2 id="run-heading">Current run</h2><span id="run-state" class="badge">Loading</span></div>
+      <div id="start-panel" hidden>
+        <p>Start a new tournament using the current champion. A scheduled run starts daily at 13:17 UTC when no run is active.</p>
+        <form id="start">
+          <label for="count">Questions per prompt</label>
+          <select id="count"><option value="6">6 · Full panel</option><option value="3">3 · Short pilot</option></select>
+          <button type="submit">Start run</button>
+        </form>
+      </div>
+      <div id="job-panel" hidden>
+        <p id="job-title" class="job-title"></p>
+        <p id="job-help"></p>
+        <button type="button" id="copy-job">Copy prompt</button>
+        <details class="prompt">
+          <summary>View prompt</summary>
+          <textarea id="job-preview" readonly rows="8" aria-label="Prompt to copy"></textarea>
+        </details>
+        <form id="response">
+          <label for="answer">Paste the full response</label>
+          <textarea id="answer" rows="5" placeholder="JSON response or a complete JSON code block" required></textarea>
+          <div class="row">
+            <button type="submit">Submit response</button>
+            <button type="button" id="cancel" class="quiet">Cancel run</button>
+          </div>
+        </form>
+      </div>
+    </section>
+    <section aria-labelledby="results-heading">
+      <h2 id="results-heading">Leaderboard and practice sets</h2>
+      <div id="champion"></div>
+      <div id="history"></div>
+    </section>
+    <section aria-labelledby="student-heading">
+      <h2 id="student-heading">Student difficulty</h2>
+      <p>The goal is the 99th percentile by observed student miss rate. For a percentile estimate, each question needs at least 30 first attempts and a reference bank of at least 100 comparable questions with the same minimum. The goal also requires that a majority of students miss the question.</p>
+      <p id="student-status"></p>
+      <details>
+        <summary>Import student results</summary>
+        <p>Use aggregate first-attempt counts from comparable students and test conditions. Use IDs from the downloaded practice set. Each import replaces the active cohort.</p>
+        <pre>{"cohort":"Step 1 practice · fall",
+ "items":[{"id":"&lt;practice question id&gt;","attempts":60,"correct":4}],
+ "reference":[{"id":"bank-1","attempts":60,"correct":31}]}</pre>
+        <form id="performance">
+          <label for="performance-data">Student results and reference bank JSON</label>
+          <textarea id="performance-data" rows="5" required></textarea>
+          <button type="submit">Save student results</button>
+        </form>
+      </details>
+    </section>
+  </main>
+</body>
+</html>

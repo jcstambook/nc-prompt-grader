@@ -377,7 +377,8 @@ def main(argv=None):
     init = commands.add_parser("init", help="create a new tournament")
     init.add_argument("--rounds", type=bounded(0, 2), default=2, help="number of rework rounds")
     init.add_argument("--items", type=bounded(3, 6), default=6, help="slots per candidate per panel")
-    init.add_argument("--target", type=bounded(1, 100), default=99, help="minimum structural difficulty score")
+    init.add_argument("--quality-target", "--target", dest="target", type=bounded(1, 100), default=99,
+                      help="minimum structural question-quality score")
     step = commands.add_parser("step", help="write the next prompt or export the finished report")
     submit = commands.add_parser("submit", help="save an externally generated response")
     run = commands.add_parser("run", help="automate configured roles and pause at the next manual role")
