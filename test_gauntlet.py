@@ -80,11 +80,13 @@ class PromptTests(unittest.TestCase):
         check = "Confirm each wrong option differs by one deciding feature."
         self.assertEqual(proposal_text({"method": "Solve backward from the deciding value. " * 15, "verification": check}), "")
         kept = proposal_text({"method": "Solve backward from the deciding value, then build options.", "verification": check})
-        self.assertLess(len(generator_instruction(kept, PANELS[0][:3])), 1600)
+        longest = proposal_text({"method": "m" * 450, "verification": "v" * 180})
+        self.assertLess(len(generator_instruction(longest, PANELS[0][:3])), 2500, "Carter's base + longest method + JSON schema")
 
     def test_generator_text_pastes_into_nc(self):
         text = generator_instruction("", PANELS[0][:3])
-        self.assertLess(len(BASE), 1000)
+        self.assertTrue(BASE.startswith("DIRECTIVE: Generate USMLE Step 1 physiology questions"), "Carter's directive, verbatim")
+        self.assertIn("Never name the receptor, channel, hormone, or mechanism", BASE)
         self.assertIn("1. " + PANELS[0][0], text)
         self.assertNotIn("Input data", text)
 
