@@ -72,23 +72,6 @@
       <div id="champion"></div>
       <div id="history"></div>
     </section>
-    <section aria-labelledby="student-heading">
-      <h2 id="student-heading">Student difficulty</h2>
-      <p>The goal is the 99th percentile by observed student miss rate. For a percentile estimate, each question needs at least 30 first attempts and a reference bank of at least 100 comparable questions with the same minimum. The goal also requires that a majority of students miss the question.</p>
-      <p id="student-status"></p>
-      <details>
-        <summary>Import student results</summary>
-        <p>Use aggregate first-attempt counts from comparable students and test conditions. Use IDs from the downloaded practice set. Each import replaces the active cohort.</p>
-        <pre>{"cohort":"Step 1 practice · fall",
- "items":[{"id":"&lt;practice question id&gt;","attempts":60,"correct":4}],
- "reference":[{"id":"bank-1","attempts":60,"correct":31}]}</pre>
-        <form id="performance">
-          <label for="performance-data">Student results and reference bank JSON</label>
-          <textarea id="performance-data" rows="5" required></textarea>
-          <button type="submit">Save student results</button>
-        </form>
-      </details>
-    </section>
   </main>
 </body>
 </html>

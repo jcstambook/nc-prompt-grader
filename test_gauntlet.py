@@ -6,8 +6,10 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from gauntlet import Candidate, checkpoint, evaluate, main
-from prompts import DIMENSIONS, GATES, PANELS
+import re
+
+from gauntlet import Candidate, checkpoint, evaluate, generator_instruction, main, proposal_text
+from prompts import BASE, DIMENSIONS, GATES, PANELS
 
 
 def item(slot, label):
@@ -21,23 +23,21 @@ def item(slot, label):
 
 def solution(slot, answer="A"):
     return {
-        "slot": slot, "answer": answer, "reasoning": "fixture", "normal_datum": "fixture",
-        "without_chronic": "fixture", "without_acute": "fixture", "pivotal_change": "fixture",
-        "alternate_keys": "fixture", "shortcut": "fixture",
+        "slot": slot, "answer": answer, "reasoning": "fixture", "runner_up": "fixture", "giveaway": "none",
     }
 
 
 def audit(slot, fingerprint):
     return {
         "slot": slot, "gates": dict.fromkeys(GATES, True),
-        "dimensions": dict.fromkeys(DIMENSIONS, 4), "evidence": "fixture",
+        "dimensions": dict.fromkeys(DIMENSIONS, 3), "evidence": "fixture",
         "repair": "fixture", "fingerprint": fingerprint,
     }
 
 
 class EvaluationTests(unittest.TestCase):
     def test_blinding_and_fixed_denominator(self):
-        workflow = evaluate(Candidate("test", "secret strategy"), "test", PANELS[0][:5], 99)
+        workflow = evaluate(Candidate("test", "secret strategy"), "test", PANELS[0][:5], 80)
         next(workflow)
         invalid = item(5, "e")
         invalid["columns"] = ["a", "b", "c", "d"]
@@ -49,19 +49,19 @@ class EvaluationTests(unittest.TestCase):
         job = workflow.send({"reviews": [solution(1), solution(2), solution(3, "B")]})
         self.assertEqual(job.role, "auditor")
         second = audit(2, "second")
-        second["gates"]["dual_perturbation"] = False
+        second["gates"]["single_best"] = False
         with self.assertRaises(StopIteration) as done:
             workflow.send({"reviews": [audit(1, "first"), second, audit(3, "third")]})
         results = done.exception.value
         self.assertEqual([row["score"] for row in results], [100, 0, 0, 0, 0])
         self.assertEqual([row["failures"] for row in results], [
-            [], ["dual_perturbation"], ["independent_solution"],
+            [], ["single_best"], ["independent_solution"],
             ["invalid_or_missing_item"], ["invalid_or_missing_item"],
         ])
 
     def test_repeated_mechanism_is_rejected_on_holdout(self):
         workflow = evaluate(
-            Candidate("one", ""), "holdout", PANELS[-1][:3], 99, {"mechanism:prior fingerprint"},
+            Candidate("one", ""), "holdout", PANELS[-1][:3], 80, {"mechanism:prior fingerprint"},
         )
         next(workflow)
         workflow.send({"items": [item(1, "a"), item(2, "b"), item(3, "c")]})
@@ -75,6 +75,34 @@ class EvaluationTests(unittest.TestCase):
         ])
 
 
+class PromptTests(unittest.TestCase):
+    def test_overlong_rewriter_method_is_refused(self):
+        check = "Confirm each wrong option differs by one deciding feature."
+        self.assertEqual(proposal_text({"method": "Solve backward from the deciding value. " * 15, "verification": check}), "")
+        kept = proposal_text({"method": "Solve backward from the deciding value, then build options.", "verification": check})
+        self.assertLess(len(generator_instruction(kept, PANELS[0][:3])), 1600)
+
+    def test_generator_text_pastes_into_nc(self):
+        text = generator_instruction("", PANELS[0][:3])
+        self.assertLess(len(BASE), 1000)
+        self.assertIn("1. " + PANELS[0][0], text)
+        self.assertNotIn("Input data", text)
+
+    def test_score_weights_reward_reasoning_and_lookalikes(self):
+        def grade(reasoning, lookalikes, data, clarity):
+            workflow = evaluate(Candidate("c", ""), "test", PANELS[0][:1], 80)
+            next(workflow)
+            workflow.send({"items": [item(1, "a")]})
+            workflow.send({"reviews": [solution(1)]})
+            review = audit(1, "x")
+            review["dimensions"] = dict(zip(DIMENSIONS, (reasoning, lookalikes, data, clarity)))
+            with self.assertRaises(StopIteration) as done:
+                workflow.send({"reviews": [review]})
+            return done.exception.value[0]
+        self.assertTrue(grade(3, 3, 2, 2)["qualifies"])
+        self.assertFalse(grade(2, 2, 3, 3)["qualifies"])
+
+
 class TournamentTests(unittest.TestCase):
     def test_resumed_run_regenerates_and_keeps_holdout_out_of_selection(self):
         observed = []
@@ -82,7 +110,9 @@ class TournamentTests(unittest.TestCase):
         def fake_model(job, model):
             observed.append(job.name)
             if job.role == "generator":
-                topic_slots = job.data["topic_slots"]
+                topic_slots = [
+                    {"slot": int(n), "topic": t} for n, t in re.findall(r"^(\d+)\. (.+)$", job.text, re.M)
+                ]
                 if job.name.startswith("holdout"):
                     self.assertEqual([slot["topic"] for slot in topic_slots], list(PANELS[-1][:3]))
                 if job.name == "holdout-baseline-generate":

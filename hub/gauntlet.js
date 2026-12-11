@@ -5,9 +5,9 @@ let busy = false;
 let lastToken;
 let intakeToken;
 const guidance = {
-  generator: 'Paste this prompt into a fresh NeuralConsult generation session, then copy the full response including the keyed explanations.',
+  generator: 'Paste this into NeuralConsult → Questions → Customization Notes (Basic, one question per listed topic). Finish the set, then use NC Keys → Export question set → Download JSON and paste that file here.',
   solver: 'Use a fresh model conversation for the blind solve. Give it only this prompt.',
-  auditor: 'Send this prompt to a fresh model conversation for the physiology and difficulty audit.',
+  auditor: 'Send this prompt to a fresh model conversation to grade the questions.',
   rewriter: 'Send this prompt to a fresh model conversation to create the next round of prompt strategies.',
 };
 
@@ -94,14 +94,6 @@ function question(item, parent) {
   const options = el('ol', undefined, pane);
   options.type = 'A';
   for (const key of ['A', 'B', 'C', 'D', 'E']) el('li', item.options[key], options);
-  const measured = item.student;
-  let student = 'Student difficulty pending first-attempt results.';
-  if (measured) {
-    student = measured.missRate.toFixed(1) + '% missed · ' + measured.attempts + ' first attempts · ' + measured.cohort;
-    student += measured.percentile === null ? ' · Insufficient data for a percentile.'
-      : ` · ${measured.percentile.toFixed(2)} percentile${measured.meetsTarget ? ' · Meets 99th-percentile goal' : ''}`;
-  }
-  el('p', student, pane).className = 'muted';
   const key = el('details', undefined, pane);
   el('summary', 'Show solution', key);
   el('p', 'Correct answer ' + item.answer, key);
@@ -126,7 +118,9 @@ function showIntake() {
     const report = el('details', undefined, el('article', undefined, results));
     report.open = set === state.imported[0];
     el('summary', `${set.label} · ${set.qualified}/${set.slots} at quality target`, report);
-    el('p', `${set.source} · ${set.valid} valid · mean quality score ${set.mean.toFixed(1)}`, report);
+    const tried = set.findings.filter(item => typeof item.correct === 'boolean');
+    const yours = tried.length ? ` · you got ${tried.filter(item => item.correct).length}/${tried.length}` : '';
+    el('p', `${set.source} · ${set.valid} valid · mean quality score ${set.mean.toFixed(1)}${yours}`, report);
     button('Download set and original prompt', () => {
       const { source, label, prompt, items } = set;
       download('question-set-' + set.id + '.json', { source, label, prompt, items });
@@ -136,7 +130,8 @@ function showIntake() {
     el('pre', set.prompt, original);
     for (const item of set.findings) {
       const detail = el('details', undefined, report);
-      el('summary', 'Question ' + item.slot + ' · quality ' + item.grade, detail);
+      const mark = item.correct === true ? ' · you ✓' : item.correct === false ? ' · you ✗ (' + (item.chosen || '?') + ')' : '';
+      el('summary', 'Question ' + item.slot + ' · quality ' + item.grade + mark, detail);
       if (item.errors.length) el('p', item.errors.map(error => error.replaceAll('_', ' ')).join(', '), detail);
       if (item.evidence) el('p', item.evidence, detail);
       if (item.repair) el('p', item.repair, detail);
@@ -209,9 +204,6 @@ function render(next) {
     }
     $('job-preview').value = job.text;
   }
-  $('student-status').textContent = state.performance.cohort
-    ? 'Active cohort · ' + state.performance.cohort + ' · ' + state.performance.referenceCount + ' reference questions'
-    : 'No student results imported yet.';
   showIntake();
   showResults();
 }
@@ -270,14 +262,5 @@ $('intake').addEventListener('submit', async event => {
 $('intake-response').addEventListener('submit', event => {
   event.preventDefault();
   update({ action: 'submit', token: state.intake.job.token, response: $('intake-answer').value }, 'Response saved.');
-});
-$('performance').addEventListener('submit', event => {
-  event.preventDefault();
-  try {
-    const data = JSON.parse($('performance-data').value);
-    update({ ...data, action: 'performance' }, 'Student results saved.');
-  } catch {
-    notice('Paste a complete student-results JSON object.', true);
-  }
 });
 update();

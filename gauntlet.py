@@ -13,12 +13,16 @@ import sys
 from tempfile import NamedTemporaryFile
 from urllib.request import Request, urlopen
 
-from prompts import AUDIT, BASE, BLIND, DIMENSIONS, GATES, ITEM_SCHEMA, PANELS, REWORK, SEEDS
+from prompts import (
+    AUDIT, BASE, BLIND, DIMENSIONS, GATES, ITEM_SCHEMA, PANELS, QUALITY_TARGET, REWORK, SEEDS, topic_list,
+)
 
 
 LETTERS = "ABCDE"
 ROLES = ("generator", "solver", "auditor", "rewriter")
-MIN_QUALIFYING_FRACTION = 0.8
+MIN_QUALIFYING_FRACTION = 0.6
+BLIND_FIELDS = ("reasoning", "runner_up", "giveaway")
+TOP_SCORE = 3
 
 
 @dataclass(frozen=True)
@@ -42,6 +46,8 @@ class Job:
 
     @property
     def text(self):
+        if not self.data:
+            return self.instruction + "\n"
         return f"{self.instruction}\n\nInput data (JSON)\n{as_json(self.data)}\n"
 
 
@@ -123,17 +129,15 @@ def normalize(text):
     return " ".join(re.findall(r"[^\W_]+|[↑↓↔]", text.casefold()))
 
 
-def generator_instruction(strategy):
-    method = f"\n\nGeneration method\n{strategy}" if strategy else ""
-    return f"{BASE}{method}\n\nFollow the physiology contract if any generation method conflicts with it.\n\n{ITEM_SCHEMA}"
+def generator_instruction(strategy, topics=None):
+    parts = [BASE, strategy and f"Method: {strategy}", topics and topic_list(topics), ITEM_SCHEMA]
+    return "\n\n".join(part for part in parts if part)
 
 
 def evaluate(candidate, stage, topics, target, seen=()):
     count = len(topics)
     name = f"{stage}-{candidate.name}"
-    generated = yield Job(f"{name}-generate", "generator", generator_instruction(candidate.strategy), {
-        "topic_slots": [{"slot": slot, "topic": topic} for slot, topic in enumerate(topics, 1)]
-    })
+    generated = yield Job(f"{name}-generate", "generator", generator_instruction(candidate.strategy, topics), {})
     received = records(generated, "items", count)
     items = {slot: item for slot, item in received.items() if valid_item(item)}
     item_fields = ("slot", "stem", "columns", "options")
@@ -164,19 +168,15 @@ def evaluate(candidate, stage, topics, target, seen=()):
             failures = ["invalid_or_missing_item"]
         else:
             failures = gate_failures
-            blind_fields = (
-                "reasoning", "normal_datum", "without_chronic", "without_acute",
-                "pivotal_change", "alternate_keys", "shortcut",
-            )
             if solved.get("answer") != item["answer"] or not all(
-                has_text(solved.get(field)) for field in blind_fields
+                has_text(solved.get(field)) for field in BLIND_FIELDS
             ):
                 failures.append("independent_solution")
             if not all(has_text(audit.get(field)) for field in ("evidence", "repair", "fingerprint")):
                 failures.append("missing_audit_evidence")
         dimensions = audit.get("dimensions")
         valid_dimensions = isinstance(dimensions, dict) and all(
-            type(dimensions.get(field)) is int and 0 <= dimensions[field] <= 4
+            type(dimensions.get(field)) is int and 0 <= dimensions[field] <= TOP_SCORE
             for field in DIMENSIONS
         )
         if item and not valid_dimensions:
@@ -192,7 +192,7 @@ def evaluate(candidate, stage, topics, target, seen=()):
         if not failures:
             known.update(identities)
         score = 0 if failures else sum(
-            dimensions[field] * weight / 4 for field, weight in DIMENSIONS.items()
+            dimensions[field] * weight / TOP_SCORE for field, weight in DIMENSIONS.items()
         )
         results.append({
             "slot": slot, "topic": topic, "score": score, "failures": failures,
@@ -239,6 +239,32 @@ def feedback(summary):
     }
 
 
+def assigned_targets(board):
+    """Most common misses first: repair the leader's, mutate the field's, blend both parents'."""
+    def ranked(rows):
+        counts = Counter()
+        for row in rows:
+            counts.update(row["failures"])
+        return [key for key, _ in counts.most_common()]
+    picks, used = {}, set()
+    for variant, rows in zip(("repair", "mutate", "blend"), (board[:1], board, board[:2])):
+        options = [key for key in ranked(rows) + list(DIMENSIONS) if key not in used]
+        picks[variant] = options[0]
+        used.add(options[0])
+    return picks
+
+
+def proposal_text(proposal):
+    """A rewriter proposal is {method, verification}; plain strings are accepted too.
+    Same caps as the hosted modeler, so an evolved prompt stays near 1,500 characters."""
+    if isinstance(proposal, dict):
+        method, check = proposal.get("method"), proposal.get("verification")
+        if not (has_text(method) and has_text(check)) or len(method) > 450 or len(check) > 180:
+            return ""
+        return f"{method.strip()}\nBefore finalizing: {check.strip()}"
+    return proposal.strip() if has_text(proposal) and len(proposal) <= 630 else ""
+
+
 def tournament(config):
     rounds, count, target = (config[key] for key in ("rounds", "items", "target"))
     candidates = {name: Candidate(name, strategy) for name, strategy in SEEDS.items()}
@@ -260,7 +286,8 @@ def tournament(config):
         if index == rounds:
             break
         rewrites = yield Job(f"{stage}-rework", "rewriter", REWORK, {
-            "invariant_contract": BASE, "parents": [feedback(row) for row in board[:2]],
+            "fixed_rules": BASE, "parents": [feedback(row) for row in board[:2]],
+            "assigned_targets": assigned_targets(board),
             "field_scores": [
                 {key: row[key] for key in ("candidate", "qualifying", "valid", "mean", "failures")}
                 for row in board
@@ -269,9 +296,10 @@ def tournament(config):
         candidates = {parent.name: parent for parent in parents}
         known_strategies = {normalize(parent.strategy) for parent in parents}
         for variant, fallback in zip(("repair", "mutate", "blend"), tuple(SEEDS.values())[1:]):
-            strategy = rewrites.get(variant)
-            if not has_text(strategy) or len(strategy) > 1800 or normalize(strategy) in known_strategies:
-                strategy = f"{fallback}\nBefore writing, check the required contract against these recurring grading failures: {', '.join(board[0]['failures']) or 'none recorded; preserve exact detail discrimination'}."
+            strategy = proposal_text(rewrites.get(variant))
+            if not strategy or normalize(strategy) in known_strategies:
+                misses = ", ".join(board[0]["failures"]) or "none recorded"
+                strategy = f"{fallback}\nBefore finalizing, check for the most common misses so far: {misses}."
             known_strategies.add(normalize(strategy))
             name = f"r{index + 2}-{variant}"
             lineage = parents if variant == "blend" else parents[:1]
@@ -319,10 +347,8 @@ def export(directory, report):
         for result in best["results"] if result["qualifies"]
     ]
     write_atomic(directory / "report.json", as_json(report) + "\n")
-    write_atomic(directory / "leader-prompt.txt", generator_instruction(best["strategy"]) + """
-Append a JSON list of topic_slots with sequential slot numbers starting at 1.
-For example {"topic_slots":[{"slot":1,"topic":"Fick cardiac output"}]}.
-""")
+    leader = "\n\n".join(part for part in (BASE, best["strategy"] and f"Method: {best['strategy']}") if part)
+    write_atomic(directory / "leader-prompt.txt", leader + "\n\nThen list the topics, one per line.\n")
     write_atomic(directory / "practice.json", as_json({"items": learner_items}) + "\n")
     write_atomic(directory / "solutions.json", as_json({"solutions": solutions}) + "\n")
     status = "Qualified winner" if report["qualified_winner"] else "Leader below the qualification threshold"
@@ -377,7 +403,7 @@ def main(argv=None):
     init = commands.add_parser("init", help="create a new tournament")
     init.add_argument("--rounds", type=bounded(0, 2), default=2, help="number of rework rounds")
     init.add_argument("--items", type=bounded(3, 6), default=6, help="slots per candidate per panel")
-    init.add_argument("--quality-target", "--target", dest="target", type=bounded(1, 100), default=99,
+    init.add_argument("--quality-target", "--target", dest="target", type=bounded(1, 100), default=QUALITY_TARGET,
                       help="minimum structural question-quality score")
     step = commands.add_parser("step", help="write the next prompt or export the finished report")
     submit = commands.add_parser("submit", help="save an externally generated response")

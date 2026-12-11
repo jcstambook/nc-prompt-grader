@@ -1,6 +1,6 @@
 # NeuralConsult Prompt Gauntlet
 
-Run a prompt tournament to produce original, tightly discriminating USMLE Step 1 physiology questions. The hard constraints are modeled on the structure of demanding Costanzo BRS exercises. Prompts earn points from the questions they produce.
+Run a prompt tournament to find the NeuralConsult prompt that writes the best hard-but-fair USMLE Step 1 physiology questions. Prompts earn points from the questions they produce.
 
 ## Use the hosted app
 
@@ -14,7 +14,7 @@ Requires Python 3.10+ and a NeuralConsult generation interface that accepts cust
 python3 gauntlet.py init runs/physiology
 ```
 
-1. Open the printed `pending-prompt.txt`. For a **generator** job, paste it into NeuralConsult. Use the same generation settings and a fresh session for each candidate. Copy the full response, including the answer key and explanations, into a text file.
+1. Open the printed `pending-prompt.txt`. For a **generator** job, paste it into NeuralConsult. Use the same generation settings and a fresh session for each candidate. Finish the set, then use NC Keys → **Export question set** → **Download JSON** and submit that file.
 2. For **solver**, **auditor**, and **rewriter** jobs, paste the pending prompt into a fresh model conversation with the corresponding role. The solver sees only the stem and options. Copy the response to a text file.
 3. Run the exact `submit` command printed for that job, substituting the run directory and response path. Each submit advances the tournament. Run `python3 gauntlet.py step runs/physiology` to recover the pending prompt after closing the terminal. Keep one process per run directory. Create a fresh run when changing models or generation settings.
 
@@ -38,13 +38,11 @@ The default URL is `https://api.openai.com/v1`. To use another OpenAI-compatible
 
 ## What the gauntlet rewards
 
-- Four starting prompts share the same invariant question contract. Three try different construction methods in addition to the baseline.
-- Each round generates questions for a matched topic panel. The blind solver checks whether removing the chronic perturbation, removing the acute perturbation, or changing one decisive detail changes the endpoint, and looks for alternative keys and shortcuts. A separate auditor checks the learner-facing question, worked key, distractors, and blind response.
-- Wrong or ambiguous physiology, a removable perturbation, dispensable arithmetic or mechanism, no decisive detail flip, a missing timing comparator, ineffective distractors, and shortcuts are hard failures. Valid items score on detail discrimination (30%), integration (25%), distractor closeness (25%), lock depth (15%), and economy (5%).
-- The two leading strategies advance. The rewriter sees their failure patterns and proposes a repair, a different generation procedure, and a blend of the parents. Each new strategy has to generate a fresh set under the same contract. The final two compete on a held-out topic panel alongside the baseline. Reused stems and matching audited mechanism fingerprints from development are rejected in the holdout.
-- The leaderboard prioritizes the number of questions meeting the target, then the lower quartile, average and validity count across all assigned slots. The default target of 99/100 requires the highest rating on all five dimensions. A candidate qualifies as the winner when at least 80% of its holdout slots reach the target. The report still names the leader if the field falls short.
-
-The 99/100 rubric threshold measures structural question quality. The separate 99th-percentile student difficulty goal uses observed first-attempt miss rates compared with a reference bank. The hosted app reports both measures.
+- The generator prompt (`BASE` in `prompts.py`) is a short, plain-language customization note: raw values, one change, 2–3 linked steps, five parallel options with two look-alikes, one defensible answer. In NeuralConsult mode it pastes straight into Customization Notes, with the topics as a numbered list; model generators also get the JSON schema.
+- A blind solver sees only stems and options and returns its answer, reasoning, the runner-up and any giveaway. Its answer must match the key.
+- An auditor checks three pass/fail gates (`correct`, `single_best`, `fair`) and scores four dimensions 0–3: reasoning steps (35%), look-alike options (35%), data interpretation (15%), clarity (15%). A question passes at 80/100, so it needs top marks on reasoning or look-alikes plus solid scores elsewhere.
+- The two leading strategies advance; the rewriter proposes a repair, a mutation and a blend (≤400-character method plus one check). The finalists compete on a held-out panel, and repeated stems or concepts from development are rejected there.
+- Ranking: passing questions, then lower quartile, mean and validity. A winner needs at least 60% of holdout slots passing.
 
 ## Outputs
 

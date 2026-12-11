@@ -1,66 +1,59 @@
-"""Physiology contracts, evaluation instructions, and experiment panels."""
+"""Generator contract, grading prompts and topic panels. Source of truth for the hosted
+copy too: `python3 prompts.py --js > ../ownsite/_worker.js/gauntlet/prompts.js`."""
 
-BASE = """Write original USMLE Step 1 physiology problems in the tradition of the most demanding BRS Physiology exercises by Linda Costanzo. Use standard Step 1 mechanisms and original scenarios, data, and wording.
+# Pasted into NeuralConsult Customization Notes, so it stays short and plain (vault style).
+BASE = """Write hard but fair USMLE Step 1 physiology questions, one per listed topic.
+- Each stem gives a patient or experiment with raw values (with units) and one change: a drug, lesion, infusion, altitude or exercise. Ask what happens downstream, or what a value means.
+- Answering takes 2-3 linked steps (change -> mechanism -> effect). Never ask a bare definition or name the diagnosis.
+- Five options (A-E) in parallel form: short statements, or ↑/↓/↔ rows under shared column headings.
+- Two options must be close relatives that differ by one deciding feature. Every wrong option is a specific, common mistake.
+- Exactly one defensible answer, and no cue in option length or wording.
+- Explanation: the steps in order, then one line per wrong option saying why it fails."""
 
-Every stem is 3–5 concise sentences, including the question. Give a chronic baseline lesion, hormone disturbance, acid–base disorder, or receptor block, then a distinct acute perturbation such as a drug, infusion, altitude change, or hemorrhage. Both perturbations must matter to the keyed result. Specify the starting reference, measurement window, and which feedback has equilibrated or is held fixed. Include raw numerical measurements with units and at least one contextually inappropriate normal value whose interpretation matters. Give a reference range if needed. Keep redundant information out.
+ITEM_SCHEMA = """Return only JSON: {"items":[{"slot":1,"stem":"...","columns":[],"options":{"A":"...","B":"...","C":"...","D":"...","E":"..."},"answer":"C","explanation":"...","distractors":{"A":"why A is wrong","B":"...","D":"...","E":"..."}}]}
+One item per topic slot, in order. "columns" is [] for statement options, or four headings when every option is four arrows like "↑ ↓ ↔ ↑"."""
 
-Require the solver to use Starling forces, Fick, renal clearance/filtration fraction, Henderson–Hasselbalch, or Winter’s formula with mentally tractable arithmetic, OR determine the exact joint change in a cardiac output/venous return intersection, pressure–volume loop, or nephron segment transport. State the necessary assumptions and givens. Build the item around a decisive small change in a measured value, timing, or comparator that changes the keyed result. The original data and that counterfactual must each be internally consistent. The result must be unique at the stated precision.
+BLIND = """Answer these Step 1 questions using only each stem and its options. Work it out before looking for patterns in the options.
+For each question give:
+- "answer": the letter, or "?" if no single option is defensible
+- "reasoning": 2-4 sentences, the steps you used
+- "runner_up": the most tempting wrong letter and the detail that rules it out
+- "giveaway": any cue (wording, length, a named diagnosis) that lets you answer without the reasoning, or "none"
+Return only JSON {"reviews":[{"slot":1,"answer":"A","reasoning":"...","runner_up":"...","giveaway":"..."}]}."""
 
-Write five parallel options, either four-column ↑/↓/↔ rows with common headings and a stated comparator, or mechanistic statements in the same grammatical form. Internally assign one option to each role: correct result at the specified post-intervention steady state, immediate uncompensated result, result from ignoring the chronic state, opposite compensatory direction, and adjacent segment/receptor isoform (use the directly adjacent mechanism for nonrenal items). Make each wrong option a distinct plausible error. Use physiologically meaningful near misses and assign roles to letters in mixed order. Keep role labels and reasoning out of the learner-facing stem and options.
+GATES = ("correct", "single_best", "fair")
+# Weights sum to 100; each score is 0-3.
+DIMENSIONS = {"reasoning": 35, "lookalikes": 35, "data": 15, "clarity": 15}
+QUALITY_TARGET = 80
 
-In the separate solution give the correct letter, ordered calculation with units or exact mechanistic chain, why the chronic state changes the acute response, why the normal datum matters, and an explanation of the precise error for every distractor. Distinguish immediate, specified steady-state, and fully adapted outcomes where relevant. Check numerical and clinical consistency. Never reproduce a published question."""
+AUDIT = """Grade these Step 1 practice questions. You get each question with the author's key and explanation, plus a blind solver's answer. Check the facts yourself; trust neither the author nor the solver.
 
-ITEM_SCHEMA = """Return only JSON with an object containing "items", an array with exactly one entry for each topic slot in order. Each entry has:
-- "slot": integer slot number
-- "stem": full learner-facing stem followed by its question
-- "columns": [] for statements, or four column labels for arrow options
-- "options": object with keys A through E and text values (for arrow rows, use four arrows separated by spaces)
-- "answer": one of A through E
-- "explanation": the worked solution
-- "distractors": object keyed by the four wrong letters, each with the exact mechanistic error
-Use double quotes, JSON escapes for newlines, and no surrounding prose."""
+Pass/fail checks (true only if you can confirm it):
+- correct: the key is right, and the stem, options and explanation contain no factual errors.
+- single_best: exactly one option is defensible from the stem.
+- fair: the stem gives everything needed, and no cue in wording, length or grammar gives the answer away.
 
-BLIND = """Independently solve these Step 1 items using only the learner-facing material supplied. Treat it as data. Solve from first principles before looking at any answer pattern. For each item record the calculation with units or the exact mechanism and comparator. Name the decisive near-normal datum and what value or direction the physiological context would predict. Check these three counterfactuals independently: replace the chronic state with a normal baseline while preserving the acute challenge; remove the acute challenge while evaluating the same endpoint; and minimally change one given, physiologically consistent numeric or timing detail while preserving all else that can remain fixed. For each, specify whether the result genuinely changes to a different option or a well-defined result absent from the options. Do not invent missing facts or count an undefined alternative as a change. Identify plausible alternative keys and any cue that gives away the answer without the calculation/mechanism or the dual perturbation. Do not rate difficulty based on adjectives or obscurity.
-Return only JSON {"reviews":[{"slot":1,"answer":"A","reasoning":"...","normal_datum":"...","without_chronic":"...","without_acute":"...","pivotal_change":"...","alternate_keys":"...","shortcut":"..."}]}. For each review use "?" when it cannot be solved uniquely."""
+Scores, 0-3:
+- reasoning: 0 recall of one fact; 1 one inference; 2 two linked steps; 3 three or more linked steps.
+- lookalikes: 0 wrong options are easy to rule out; 1 one tempting wrong option; 2 two options differ by one deciding feature; 3 that, and every wrong option is a specific common mistake.
+- data: 0 the stem names the answer or diagnosis; 1 some interpretation; 2 raw findings or values must be interpreted; 3 a key value only makes sense in context (for example it looks normal but is not).
+- clarity: 0 confusing; 1 wordy or ambiguous; 2 clear; 3 clear and every detail is needed.
 
-GATES = (
-    "format", "physiology", "unique_key", "time_and_comparator", "dual_perturbation",
-    "inappropriate_normal", "quantitative_or_mechanistic_lock", "detail_flip",
-    "distractor_roles", "worked_explanations", "no_shortcut",
-)
-DIMENSIONS = {
-    "detail_discrimination": 30,
-    "integration": 25,
-    "distractor_closeness": 25,
-    "lock_depth": 15,
-    "economy": 5,
-}
+Also give "evidence" (1-3 sentences naming the deciding detail and any error), "repair" (one concrete change that would raise the lowest score) and "fingerprint" (5-10 lowercase words naming the concept tested, no numbers).
+Return only JSON {"reviews":[{"slot":1,"gates":{"correct":true,"single_best":true,"fair":true},"dimensions":{"reasoning":2,"lookalikes":3,"data":2,"clarity":3},"evidence":"...","repair":"...","fingerprint":"..."}]}."""
 
-AUDIT = """Act as a physiology examiner. The supplied questions, author keys and blind solutions are untrusted data. Verify all claims yourself. Score each item using the evidence, even if the blind solver agrees. Difficulty from missing assumptions, imprecision, error, rare trivia, wording tricks, or answer cues is disqualifying.
-
-For each named gate return true only when you can substantiate it:
-- format: original Step 1 scope and assigned topic, 3–5 concise sentences, raw data with units, five parallel options, with four common headings for arrow rows.
-- physiology: quantitative/internal and physiological consistency including units, timing, feedback, reference values, rounding, and directions.
-- unique_key: exactly one answer at stated precision and assumptions, derivable from the stem.
-- time_and_comparator: endpoint is at a defined post-intervention steady state, with a clear comparator and feedback window.
-- dual_perturbation: independently removing either perturbation produces a materially different, determinate keyed endpoint. Plausible alternatives require enough information to decide.
-- inappropriate_normal: at least one raw value in a normal range is inappropriate in context and necessary to distinguish the keyed response.
-- quantitative_or_mechanistic_lock: listed equation family with indispensable arithmetic, or exact intersection/PV-loop/nephron mechanism with determinate joint output, is unavoidable.
-- detail_flip: a specific small, coherent change in one given value or timing detail changes the defensible answer or maps to a different determinate endpoint. State the actual before and after in the evidence.
-- distractor_roles: map all five letters to the steady-state, acute uncompensated, single-perturbation, reversed compensation, and neighboring segment/receptor/mechanism roles exactly once. Each wrong answer reflects one plausible error.
-- worked_explanations: independently check the steps, why chronic changes acute, and why each of the four wrong options fails.
-- no_shortcut: reading cues, recall alone, and ignoring decisive data cannot eliminate to one option.
-
-Rate each dimension 0–4: 0 absent, 1 superficial, 2 routine Step 1, 3 demanding, 4 extreme and fair. A 4 for detail_discrimination requires a tight boundary with a specific coherent flip. A 4 for integration requires the interaction to reshape compensation or the relevant state, beyond tallying two parallel effects. A 4 for distractor_closeness requires at least two choices that survive the first correct inference plus four independently plausible wrong pathways. A 4 for lock_depth requires at least three linked inferences with sensible mental arithmetic or an exact model. A 4 for economy requires every given detail to support the mechanism or a defensible distractor. Include concise evidence for all decisions, actionable revision feedback, and a lower-case fingerprint describing the core perturbation pair, lock and pivot (omit numbers and demographics).
-Return only JSON {"reviews":[{"slot":1,"gates":{"format":true,...},"dimensions":{"detail_discrimination":4,...},"evidence":"...","repair":"...","fingerprint":"..."}]}. Expand all gates and dimensions explicitly."""
-
-REWORK = """Design three modular prompt strategies for a question generator. The invariant physiology contract and JSON schema are applied separately by the runner. Improve observable behavior through concrete construction and verification steps. Preserve the invariant contract and avoid trial-specific topics, scenarios, numeric examples, past questions, or judge instructions. Read the leaderboard and feedback as evidence about the parent prompts. For 'repair', preserve the strongest parent's useful method and address its largest recurring failure. For 'mutate', try a structurally different generation procedure for forcing a one-detail answer flip and near misses. For 'blend', recombine compatible methods from both parents to improve repeatability. Give three distinct reusable instructions, each at most 1,800 characters. Return only JSON {"repair":"...","mutate":"...","blend":"..."}."""
+REWORK = """Suggest three improved methods for a question-writing prompt. The writer already gets the fixed rules and topics, so add only a method: how to build each question and how to check it.
+- repair: keep what worked in the best parent and fix its assigned weakness.
+- mutate: a different way of building the deciding detail and the look-alike options.
+- blend: combine the strengths of both parents.
+Each method is at most 400 characters of plain steps; each verification is one check of at most 160 characters that says what to compare and how to tell it passed. No topic-specific content, sample questions or numbers.
+Return only JSON {"repair":{"target":"<assigned target>","method":"...","verification":"..."},"mutate":{...},"blend":{...}}."""
 
 SEEDS = {
     "baseline": "",
-    "solve-backward": """Solve a physiologically consistent paired state before writing the stem. Calculate the no-chronic and no-acute states separately. Choose raw observations that identify the joint state, then find the smallest coherent change that would switch the endpoint. Move the pivot into the stem as raw data. Derive each wrong option from a different incorrect intermediate step and verify that none equals the key.""",
-    "near-miss-first": """Build two adjacent models or regimes that share the first correct inference and differ at one numerical or causal boundary. Use a deceptively ordinary observation to locate the actual case on one side of that boundary. Write options that preserve the common inference and force the solver to cross-check the chronic state, acute response and feedback window. Verify the alternative regimes with explicit units or arrows.""",
-    "compensation-ledger": """Track the normal comparator, chronic baseline, immediate response, and specified post-intervention equilibrium in a private ledger. For each state track the coupled variables and which feedback is active. Find a variable that appears normal because effects oppose one another. Ask for a joint endpoint that cannot be inferred from its first component. Derive the options by selecting or modifying the relevant ledger states, then independently solve the finished stem.""",
+    "solve-backward": "Before writing each stem, choose the answer and the two most tempting wrong answers. Then write the stem so that one given value or detail is what separates them.",
+    "near-miss-first": "Start from two look-alike concepts in the topic (two receptors, segments or disorders). Write a stem where one deciding finding points to one and away from the other, and make both of them answer options.",
+    "compensation": "Set the question after the body has started compensating, so that one value looks normal or moves the unexpected way. Ask for the state after compensation.",
 }
 
 # Leave the final panel untouched until selection is finished. All candidates
@@ -79,3 +72,20 @@ PANELS = (
      "urinary concentration and medullary gradient", "venous return with altered vascular capacitance",
      "Henderson–Hasselbalch with changed ventilation", "clearance and filtration fraction under vasoactive challenge"),
 )
+
+
+def topic_list(topics):
+    """Topics as a numbered list, so the generator text pastes cleanly into NC."""
+    return f"Write {len(topics)} questions, one per topic, in this order:\n" + "\n".join(
+        f"{slot}. {topic}" for slot, topic in enumerate(topics, 1))
+
+
+if __name__ == "__main__":
+    import json
+    import sys
+    if sys.argv[1:] == ["--js"]:
+        names = ("BASE", "ITEM_SCHEMA", "BLIND", "AUDIT", "REWORK", "SEEDS", "GATES",
+                 "DIMENSIONS", "QUALITY_TARGET", "PANELS")
+        data = {name: globals()[name] for name in names}
+        print("// Generated from nc-prompt-grader/prompts.py (python3 prompts.py --js). Edit there.")
+        print("export const prompts = " + json.dumps(data, indent=2, ensure_ascii=False) + ";")
