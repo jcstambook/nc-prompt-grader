@@ -65,7 +65,7 @@ REWORK = """Suggest three improved methods for a question-writing prompt. The wr
 - mutate: a different way of building the deciding detail and the look-alike options.
 - blend: combine the strengths of both parents.
 The goal is questions that separate the top 1% of students from the median: the median student's first impression must land on a specific trap, and only a full chain of reasoning reaches the key. item_feedback shows, per question, what the skimmer and novice answered; a question either of them got right was not hard enough, and an options-only guess that hit the key means the options leak it. Classic textbook scenarios are too easy: push each question into a niche situation where the memorized rule breaks.
-Each method is at most 400 characters of plain steps; each verification is one check of at most 160 characters that says what to compare and how to tell it passed. No topic-specific content, sample questions or numbers.
+Each method is at most 400 characters of plain steps; each verification is one check of at most 160 characters that says what to compare and how to tell it passed. No topic-specific content, sample questions or numbers. If "inspiration" is present, it holds prompts Carter pasted as the main source: build each method mainly from their techniques, rewritten as method steps, and keep their spirit over the parents' when the two conflict.
 Return only JSON {"repair":{"target":"<assigned target>","method":"...","verification":"..."},"mutate":{...},"blend":{...}}."""
 
 SEEDS = {

@@ -43,6 +43,18 @@
         <button type="button" id="cancel" class="quiet">Cancel run</button>
       </div>
     </section>
+    <section aria-labelledby="inspiration-heading">
+      <div class="row"><h2 id="inspiration-heading">Inspiration prompts</h2><span id="inspiration-state" class="badge">0 saved</span></div>
+      <p>Paste prompts you like. Your directive stays the base; the modeler builds each round's new methods mainly from these.</p>
+      <form id="inspire">
+        <label for="inspiration-label">Name (optional)</label>
+        <input id="inspiration-label" maxlength="120" placeholder="e.g. Hardest BRS renal">
+        <label for="inspiration-text">Prompt</label>
+        <textarea id="inspiration-text" rows="6" maxlength="8000" required placeholder="Paste the whole prompt"></textarea>
+        <button type="submit">Save prompt</button>
+      </form>
+      <div id="inspiration-list"></div>
+    </section>
     <section aria-labelledby="intake-heading">
       <div class="row"><h2 id="intake-heading">Grade a question set</h2><span id="intake-state" class="badge">Ready</span></div>
       <p>Import JSON with the exact prompt and questions. The next hourly check grades the set automatically.</p>

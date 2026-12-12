@@ -338,6 +338,7 @@ def tournament(config):
             break
         rewrites = yield Job(f"{stage}-rework", "rewriter", REWORK, {
             "fixed_rules": BASE, "parents": [feedback(row) for row in board[:2]],
+            **({"inspiration": config["inspiration"]} if config.get("inspiration") else {}),
             "assigned_targets": assigned_targets(board),
             "field_scores": [
                 {key: row[key] for key in ("candidate", "qualifying", "valid", "mean", "discrimination", "failures")}
@@ -515,6 +516,8 @@ def main(argv=None):
     init = commands.add_parser("init", help="create a new tournament")
     init.add_argument("--rounds", type=bounded(0, 2), default=2, help="number of rework rounds")
     init.add_argument("--items", type=bounded(3, 6), default=6, help="slots per candidate per panel")
+    init.add_argument("--inspiration", type=Path, action="append", default=[],
+                      help="a prompt file the rewriter treats as its main source (repeatable)")
     init.add_argument("--quality-target", "--target", dest="target", type=bounded(1, 100), default=QUALITY_TARGET,
                       help="minimum structural question-quality score")
     step = commands.add_parser("step", help="write the next prompt or export the finished report")
@@ -531,6 +534,7 @@ def main(argv=None):
             directory.mkdir(parents=True)
             (directory / "responses").mkdir()
             config = {key: getattr(args, key) for key in ("rounds", "items", "target")}
+            config["inspiration"] = [{"label": path.stem, "text": path.read_text().strip()} for path in args.inspiration]
             write_atomic(directory / "config.json", as_json(config) + "\n")
 
         jobs, report = checkpoint(directory)

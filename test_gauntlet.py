@@ -195,7 +195,7 @@ class ClaudeBackendTests(unittest.TestCase):
 
 class TournamentTests(unittest.TestCase):
     def test_resumed_run_regenerates_and_keeps_holdout_out_of_selection(self):
-        observed = []
+        observed, inspirations = [], []
 
         def fake_model(job, model):
             observed.append(job.name)
@@ -221,6 +221,7 @@ class TournamentTests(unittest.TestCase):
                 ]}
             else:
                 self.assertNotIn(PANELS[-1][0], job.text)
+                inspirations.append(job.data.get("inspiration"))
                 payload = dict(repair="Repair the check.", mutate="Mutate the method.", blend="Blend the checks.")
             return json.dumps(payload)
 
@@ -228,7 +229,9 @@ class TournamentTests(unittest.TestCase):
             directory = Path(tmp) / "run"
             env = {f"NC_{role.upper()}_MODEL": "test" for role in gauntlet.ROLES}
             with contextlib.redirect_stdout(StringIO()), contextlib.redirect_stderr(StringIO()):
-                self.assertEqual(main(["init", str(directory), "--items", "3"]), 0)
+                muse = Path(tmp) / "costanzo-hardest.txt"
+                muse.write_text("Hide the mechanism; make the student derive it.\n", encoding="utf-8")
+                self.assertEqual(main(["init", str(directory), "--items", "3", "--inspiration", str(muse)]), 0)
                 pending = (directory / "pending-prompt.txt").read_text()
                 bad_response = directory / "wrong.txt"
                 bad_response.write_text("{}", encoding="utf-8")
@@ -256,6 +259,10 @@ class TournamentTests(unittest.TestCase):
             self.assertNotEqual(report["leader"], "baseline")
             self.assertEqual(len(report["development"]), 3)
             self.assertIn("round-2-r2-mutate-generate", observed)
+            # Carter's pasted prompt reaches every rework step as the rewriter's main source.
+            self.assertTrue(inspirations)
+            for sent in inspirations:
+                self.assertEqual(sent, [{"label": "costanzo-hardest", "text": "Hide the mechanism; make the student derive it."}])
             self.assertIn("round-3-r3-blend-generate", observed)
             self.assertFalse((directory / "pending-prompt.txt").exists())
             practice = json.loads((directory / "practice.json").read_text())

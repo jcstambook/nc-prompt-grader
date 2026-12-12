@@ -57,3 +57,5 @@ ol { padding-left: 1.4rem; margin: .5rem 0; }
 .muted { color: var(--secondary); }
 .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: .65rem 0; }
 [hidden] { display: none !important; }
+.prompt-text { white-space: pre-wrap; font-size: .82rem; max-height: 16rem; overflow: auto; margin: .4rem 0; }
+#inspiration-label { display: block; width: 100%; padding: .55rem .75rem; border: 1px solid var(--line); border-radius: .45rem; color: var(--ink); background: var(--base); font: inherit; margin: .35rem 0 .7rem; }

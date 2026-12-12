@@ -200,6 +200,19 @@ function showResults() {
   }
 }
 
+function showInspiration() {
+  const saved = state.inspiration || [];
+  $('inspiration-state').textContent = saved.length + ' saved';
+  const list = $('inspiration-list');
+  list.replaceChildren();
+  for (const entry of saved) {
+    const pane = el('details', undefined, list);
+    el('summary', entry.label + ' · ' + new Date(entry.added).toLocaleDateString(), pane);
+    el('pre', entry.text, pane).className = 'prompt-text';
+    button('Remove', () => update({ action: 'uninspire', id: entry.id }, 'Prompt removed.'), pane);
+  }
+}
+
 function render(next) {
   state = next;
   const job = state.pending;
@@ -223,6 +236,7 @@ function render(next) {
     }
     $('job-preview').value = job.text;
   }
+  showInspiration();
   showIntake();
   showResults();
 }
@@ -263,6 +277,11 @@ $('cancel').addEventListener('click', () => {
   if (window.confirm('Cancel this tournament and discard its unfinished results?')) {
     update({ action: 'cancel', token: state.pending.token }, 'Run canceled.');
   }
+});
+$('inspire').addEventListener('submit', async event => {
+  event.preventDefault();
+  await update({ action: 'inspire', label: $('inspiration-label').value, text: $('inspiration-text').value }, 'Prompt saved. The next modeler step uses it.');
+  if (!$('message').classList.contains('error')) $('inspiration-label').value = $('inspiration-text').value = '';
 });
 $('copy-conversion').addEventListener('click', () => copy(conversion));
 $('copy-intake').addEventListener('click', () => copy(state.intake.job.text));
