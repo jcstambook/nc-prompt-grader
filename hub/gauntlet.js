@@ -86,14 +86,33 @@ function board(rows, parent) {
   }
 }
 
+function cells(text) {
+  const t = text.trim();
+  if (t.includes('|')) return t.replace(/^\||\|$/g, '').split('|').map(cell => cell.trim());
+  return /^[↑↓↔]{1,2}(?:\s+[↑↓↔]{1,2})+$/.test(t) ? t.split(/\s+/) : [t];
+}
+
 function question(item, parent) {
   const pane = el('details', undefined, parent);
   el('summary', 'Question ' + item.slot, pane);
   el('p', item.stem, pane);
-  if (item.columns.length) el('p', item.columns.join(' | '), pane);
-  const options = el('ol', undefined, pane);
-  options.type = 'A';
-  for (const key of ['A', 'B', 'C', 'D', 'E']) el('li', item.options[key], options);
+  const letters = Object.keys(item.options);
+  if (item.columns.length) {
+    // Arrow-table question: one row per option, cells split like the engine does.
+    const table = el('table', undefined, el('div', undefined, pane));
+    table.parentElement.className = 'table-scroll';
+    const head = el('tr', undefined, el('thead', undefined, table));
+    for (const label of ['', ...item.columns]) el('th', label, head);
+    const body = el('tbody', undefined, table);
+    for (const key of letters) {
+      const row = el('tr', undefined, body);
+      for (const cell of [key, ...cells(item.options[key])]) el('td', cell, row);
+    }
+  } else {
+    const options = el('ol', undefined, pane);
+    options.type = 'A';
+    for (const key of letters) el('li', item.options[key], options);
+  }
   const key = el('details', undefined, pane);
   el('summary', 'Show solution', key);
   el('p', 'Correct answer ' + item.answer, key);
@@ -102,7 +121,7 @@ function question(item, parent) {
 }
 
 const modeLabel = mode => mode === 'automatic' ? 'Automatic models' : 'NeuralConsult';
-const conversion = `Transcribe this exported question-set PDF as JSON. I’ll supply the exact prompt I used separately. Return a single JSON object with keys source ("NeuralConsult"), label, prompt (copy my exact prompt verbatim), and items. Each item needs slot (starting at 1), stem, columns ([] unless the original uses four arrow-table headings), and options (object with the original A–E letter labels and text). Also include answer (original keyed letter, or null), explanation (verbatim, or null), and distractors (object keyed by wrong answer letters, with only explanations actually present in the export). Copy numbers, units, arrows, and wording exactly. Never infer a missing answer or rationale. If a necessary graph or figure cannot be faithfully transcribed, flag that item separately for manual review.`;
+const conversion = `Transcribe this exported question-set PDF as JSON. I’ll supply the exact prompt I used separately. Return a single JSON object with keys source ("NeuralConsult"), label, prompt (copy my exact prompt verbatim), and items. Each item needs slot (starting at 1), stem, columns ([] unless the options form a table: then the table's headings, and each option is that row's cells joined with " | "), and options (object with the original A–E letter labels and text). Also include answer (original keyed letter, or null), explanation (verbatim, or null), and distractors (object keyed by wrong answer letters, with only explanations actually present in the export). Copy numbers, units, arrows, and wording exactly. Never infer a missing answer or rationale. If a necessary graph or figure cannot be faithfully transcribed, flag that item separately for manual review.`;
 
 function showIntake() {
   const queued = state.intake;

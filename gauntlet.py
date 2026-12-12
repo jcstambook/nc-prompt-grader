@@ -8,18 +8,22 @@ import json
 import os
 from pathlib import Path
 import re
+from concurrent.futures import ThreadPoolExecutor
 from statistics import mean
+import subprocess
 import sys
 from tempfile import NamedTemporaryFile
 from urllib.request import Request, urlopen
 
 from prompts import (
-    AUDIT, BASE, BLIND, DIMENSIONS, GATES, ITEM_SCHEMA, PANELS, QUALITY_TARGET, REWORK, SEEDS, topic_list,
+    AUDIT, BASE, DIMENSIONS, GATES, ITEM_SCHEMA, MEASURED, MIN_DISCRIMINATION, MIN_NICHE, PANEL_ROLES, PANELS,
+    QUALITY_TARGET, REWORK, SEEDS, topic_list,
 )
 
 
 LETTERS = "ABCDE"
-ROLES = ("generator", "solver", "auditor", "rewriter")
+ROLES = ("generator", *PANEL_ROLES, "auditor", "rewriter")
+PARALLEL = int(os.environ.get("NC_PARALLEL", "6"))
 MIN_QUALIFYING_FRACTION = 0.6
 BLIND_FIELDS = ("reasoning", "runner_up", "giveaway")
 TOP_SCORE = 3
@@ -110,19 +114,38 @@ def valid_item(item):
     options_text = [normalize(text) for text in options.values()]
     if len(set(options_text)) != len(LETTERS):
         return False
-    if not isinstance(columns, list) or len(columns) not in (0, 4):
+    if not isinstance(columns, list):
         return False
-    if columns and (
-        not all(has_text(label) for label in columns)
-        or len({normalize(label) for label in columns}) != 4
-        or not all(re.fullmatch(r"[↑↓↔](?:\s+[↑↓↔]){3}", text.strip()) for text in options.values())
-    ):
+    if columns and not valid_table(columns, options):
         return False
     return (
         isinstance(distractors, dict)
         and set(distractors) == set(LETTERS) - {answer}
         and all(has_text(text) for text in distractors.values())
     )
+
+
+# Tables (2026-12-12, "it still can't do tables"): 2-6 headed columns; a cell is an arrow (↑, ↑↑, ↔),
+# a short word ("No change") or a number. Was: exactly 4 columns of single arrows, else the item was dropped.
+MIN_COLUMNS, MAX_COLUMNS, MAX_CELL = 2, 6, 40
+ARROW_CELLS = re.compile(r"[↑↓↔]{1,2}(?:\s+[↑↓↔]{1,2})+")
+
+
+def cells(text):
+    """One option's table row: cells split on "|", or on spaces when every cell is an arrow."""
+    text = text.strip()
+    if "|" in text:
+        return [cell.strip() for cell in text.strip("|").split("|")]
+    return text.split() if ARROW_CELLS.fullmatch(text) else [text]
+
+
+def valid_table(columns, options):
+    if not MIN_COLUMNS <= len(columns) <= MAX_COLUMNS or not all(has_text(label) for label in columns):
+        return False
+    if len({normalize(label) for label in columns}) != len(columns):
+        return False
+    rows = [cells(text) for text in options.values()]
+    return all(len(row) == len(columns) and all(0 < len(cell) <= MAX_CELL for cell in row) for row in rows)
 
 
 def normalize(text):
@@ -143,15 +166,20 @@ def evaluate(candidate, stage, topics, target, seen=()):
     item_fields = ("slot", "stem", "columns", "options")
     visible = [{field: item[field] for field in item_fields} for item in items.values()]
 
-    blind, audits = {}, {}
+    blind, panel, audits = {}, {}, {}
     if items:
-        blind = records((yield Job(f"{name}-solve", "solver", BLIND, {
-            "questions": visible
-        })), "reviews", count)
+        options_only = [{"slot": q["slot"], "columns": q["columns"], "options": q["options"]} for q in visible]
+        jobs = [Job(f"{name}-{'solve' if role == 'solver' else role}", role, text,
+                    {"questions": options_only if role == "cue" else visible})
+                for role, text in PANEL_ROLES.items()]
+        answers = yield jobs
+        panel = {job.role: records(raw, "reviews", count) for job, raw in zip(jobs, answers)}
+        blind = panel["solver"]
         audits = records((yield Job(f"{name}-audit", "auditor", AUDIT, {
             "assigned_topics": dict(enumerate(topics, 1)),
             "questions_with_key": list(items.values()),
             "blind_reviews": list(blind.values()),
+            "shortcut_reviews": {role: list(panel[role].values()) for role in ("skimmer", "novice")},
         })), "reviews", count)
 
     results = []
@@ -174,6 +202,9 @@ def evaluate(candidate, stage, topics, target, seen=()):
                 failures.append("independent_solution")
             if not all(has_text(audit.get(field)) for field in ("evidence", "repair", "fingerprint")):
                 failures.append("missing_audit_evidence")
+            cue = panel.get("cue", {}).get(slot, {})
+            if cue.get("answer") == item["answer"] and normalize(str(cue.get("cue", "none"))) not in ("", "none"):
+                failures.append("option_cue")
         dimensions = audit.get("dimensions")
         valid_dimensions = isinstance(dimensions, dict) and all(
             type(dimensions.get(field)) is int and 0 <= dimensions[field] <= TOP_SCORE
@@ -181,6 +212,13 @@ def evaluate(candidate, stage, topics, target, seen=()):
         )
         if item and not valid_dimensions:
             failures.append("invalid_dimension_scores")
+        shortcut = {role: panel.get(role, {}).get(slot, {}).get("answer") for role in ("skimmer", "novice")}
+        shortcut = {role: answer if letter(answer) else None for role, answer in shortcut.items()}
+        disc = discrimination(item, shortcut) if item else 0
+        if item and not failures and disc < MIN_DISCRIMINATION:
+            failures.append("not_discriminating")
+        if item and not failures and dimensions["niche"] < MIN_NICHE:
+            failures.append("textbook_case")
         fingerprint = normalize(audit["fingerprint"]) if has_text(audit.get("fingerprint")) else ""
         identities = set()
         if item:
@@ -191,15 +229,25 @@ def evaluate(candidate, stage, topics, target, seen=()):
             failures.append("repeated_item")
         if not failures:
             known.update(identities)
-        score = 0 if failures else sum(
+        score = 0 if failures else round(sum(
             dimensions[field] * weight / TOP_SCORE for field, weight in DIMENSIONS.items()
-        )
+        ) + disc * MEASURED["discrimination"] / TOP_SCORE, 2)
         results.append({
             "slot": slot, "topic": topic, "score": score, "failures": failures,
+            "discrimination": disc, "shortcut": shortcut,
             "qualifies": not failures and score >= target,
             "identities": sorted(identities), "item": item, "blind": solved, "audit": audit,
         })
     return results
+
+
+def discrimination(item, shortcut):
+    """0-3 from the shortcut solvers' answers: 0 both right, 1 one wrong, 2 both wrong,
+    3 both wrong on the same distractor (a real attractor, the mark of a designed trap)."""
+    wrong = [answer for answer in shortcut.values() if answer != item["answer"]]
+    if len(wrong) < 2:
+        return len(wrong)
+    return 3 if wrong[0] == wrong[1] and wrong[0] in LETTERS else 2
 
 
 def summarize(candidate, results):
@@ -215,6 +263,7 @@ def summarize(candidate, results):
         "mean": round(mean(scores), 2),
         "lower_quartile": lower_quartile,
         "failures": dict(Counter(failure for result in results for failure in result["failures"])),
+        "discrimination": round(mean(result.get("discrimination", 0) for result in results), 2),
         "results": results,
     }
 
@@ -233,7 +282,9 @@ def feedback(summary):
         "mean": summary["mean"],
         "failures": summary["failures"],
         "item_feedback": [
-            {"score": result["score"], "repair": str(result["audit"].get("repair", ""))[:600]}
+            {"score": result["score"], "repair": str(result["audit"].get("repair", ""))[:600],
+             "key": (result["item"] or {}).get("answer"), "shortcut_answers": result.get("shortcut"),
+             "failures": result["failures"]}
             for result in summary["results"]
         ],
     }
@@ -248,7 +299,7 @@ def assigned_targets(board):
         return [key for key, _ in counts.most_common()]
     picks, used = {}, set()
     for variant, rows in zip(("repair", "mutate", "blend"), (board[:1], board, board[:2])):
-        options = [key for key in ranked(rows) + list(DIMENSIONS) if key not in used]
+        options = [key for key in ranked(rows) + list(MEASURED) + list(DIMENSIONS) if key not in used]
         picks[variant] = options[0]
         used.add(options[0])
     return picks
@@ -274,8 +325,8 @@ def tournament(config):
     for index in range(rounds + 1):
         stage = f"round-{index + 1}"
         summaries = []
-        for candidate in candidates.values():
-            results = yield from evaluate(candidate, stage, PANELS[index][:count], target)
+        everyone = yield from lockstep([evaluate(c, stage, PANELS[index][:count], target) for c in candidates.values()])
+        for candidate, results in zip(candidates.values(), everyone):
             identities_seen.setdefault(candidate.name, set()).update(
                 identity for result in results if not result["failures"] for identity in result["identities"]
             )
@@ -289,7 +340,7 @@ def tournament(config):
             "fixed_rules": BASE, "parents": [feedback(row) for row in board[:2]],
             "assigned_targets": assigned_targets(board),
             "field_scores": [
-                {key: row[key] for key in ("candidate", "qualifying", "valid", "mean", "failures")}
+                {key: row[key] for key in ("candidate", "qualifying", "valid", "mean", "discrimination", "failures")}
                 for row in board
             ],
         })
@@ -308,11 +359,11 @@ def tournament(config):
     finalists = {candidate.name: candidate for candidate in [baseline, *parents]}
     final = []
     development_identities = set().union(*identities_seen.values())
-    for candidate in finalists.values():
-        results = yield from evaluate(
-            candidate, "holdout", PANELS[-1][:count], target, development_identities,
-        )
-        final.append(summarize(candidate, results))
+    everyone = yield from lockstep([
+        evaluate(candidate, "holdout", PANELS[-1][:count], target, development_identities)
+        for candidate in finalists.values()
+    ])
+    final = [summarize(candidate, results) for candidate, results in zip(finalists.values(), everyone)]
     board = rank(final)
     leader = board[0]
     return {
@@ -322,16 +373,45 @@ def tournament(config):
     }
 
 
+def lockstep(workflows):
+    """Drive several evaluate() coroutines at once: each step yields every pending job as one batch,
+    so a batch can run in parallel. Returns their results in order."""
+    flat = lambda request: request if isinstance(request, list) else [request]
+    pending, results = {}, [None] * len(workflows)
+    for index, workflow in enumerate(workflows):
+        try:
+            pending[index] = next(workflow)
+        except StopIteration as done:
+            results[index] = done.value
+    while pending:
+        batch = [job for request in pending.values() for job in flat(request)]
+        answers = iter((yield batch))
+        for index in list(pending):
+            request = pending[index]
+            reply = [next(answers) for _ in flat(request)]
+            try:
+                pending[index] = workflows[index].send(reply if isinstance(request, list) else reply[0])
+            except StopIteration as done:
+                results[index] = done.value
+                del pending[index]
+    return results
+
+
 def checkpoint(directory):
+    """Replay saved responses. Returns (pending jobs, None) or (None, report); a lone job request is a
+    one-job batch."""
     config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
     workflow = tournament(config)
     try:
-        job = next(workflow)
+        request = next(workflow)
         while True:
-            response = directory / "responses" / f"{job.token}.txt"
-            if not response.exists():
-                return job, None
-            job = workflow.send(parse_object(response.read_text(encoding="utf-8")))
+            jobs = request if isinstance(request, list) else [request]
+            files = [directory / "responses" / f"{job.token}.txt" for job in jobs]
+            missing = [job for job, file in zip(jobs, files) if not file.exists()]
+            if missing:
+                return missing, None
+            replies = [parse_object(file.read_text(encoding="utf-8")) for file in files]
+            request = workflow.send(replies if isinstance(request, list) else replies[0])
     except StopIteration as done:
         return None, done.value
 
@@ -359,14 +439,46 @@ def export(directory, report):
     print(f"Exports: {directory.resolve()}")
 
 
-def show_job(directory, job):
+def show_job(directory, jobs):
+    job = jobs[0]
     prompt = directory / "pending-prompt.txt"
     write_atomic(prompt, job.text)
-    print(f"Pending {job.role}: {job.token}\nPrompt: {prompt.resolve()}")
+    more = f" (+{len(jobs) - 1} more in this batch)" if len(jobs) > 1 else ""
+    print(f"Pending {job.role}: {job.token}{more}\nPrompt: {prompt.resolve()}")
     print(f"After receiving a response, run: python3 gauntlet.py submit RUN_DIR {job.token} RESPONSE_FILE")
 
 
+CLAUDE = os.environ.get("CLAUDE_BIN", "claude")
+CLAUDE_SYSTEM = ("You are one stage of an automated pipeline that writes and checks USMLE Step 1 questions. "
+                 "Follow the instructions exactly and reply with the requested JSON only: no tools, no commentary.")
+
+
+def request_claude(job, model):
+    """`claude:<model>[:<effort>]` runs headless Claude Code on the subscription (2026-12-12, Carter: "you yourself
+    evaluate prompts temporarily"), no tools, no settings, so hooks/CLAUDE.md can't leak into the answer."""
+    _, name, *effort = model.split(":")
+    command = [CLAUDE, "-p", "--model", name, "--tools", "", "--setting-sources", "", "--strict-mcp-config",
+               "--no-session-persistence", "--output-format", "text", "--system-prompt", CLAUDE_SYSTEM]
+    if effort:
+        command += ["--effort", effort[0]]
+    for attempt in range(3):
+        done = subprocess.run(command, input=job.text, capture_output=True, text=True, timeout=1500,
+                              cwd=os.environ.get("NC_CLAUDE_CWD", "/tmp"))
+        if done.returncode == 0 and has_text(done.stdout):
+            reply = parse_object(done.stdout)
+            # Malformed JSON, an "error" note or an empty item list (12-12: Sonnet's generator hit false-positive
+            # safety stops on 11 of 16 sets and returned {"items": []}) → retry, then stop the run loudly
+            # instead of scoring zeros.
+            if reply and not reply.get("error") and (job.role != "generator" or reply.get("items")):
+                return done.stdout
+            error = str(reply.get("error") or "no usable JSON")[:300] if done.returncode == 0 else ""
+        error = error or (done.stderr or done.stdout).strip()[-300:]
+    raise ValueError(f"{job.role} via claude failed: {error}")
+
+
 def request_model(job, model):
+    if model.startswith("claude:"):
+        return request_claude(job, model)
     role = job.role.upper()
     base = os.environ.get(f"NC_{role}_BASE_URL", os.environ.get("NC_BASE_URL", "https://api.openai.com/v1"))
     key = os.environ.get(f"NC_{role}_API_KEY", os.environ.get("NC_API_KEY"))
@@ -421,27 +533,42 @@ def main(argv=None):
             config = {key: getattr(args, key) for key in ("rounds", "items", "target")}
             write_atomic(directory / "config.json", as_json(config) + "\n")
 
-        job, report = checkpoint(directory)
+        jobs, report = checkpoint(directory)
         if args.command == "submit":
-            if not job or args.token != job.token:
-                raise ValueError("response token does not match the current pending job")
+            job = next((job for job in jobs or () if job.token == args.token), None)
+            if not job:
+                raise ValueError("response token does not match a current pending job")
             raw = sys.stdin.read() if args.response == Path("-") else args.response.read_text(encoding="utf-8")
             if not raw.strip():
                 raise ValueError("response is empty")
             write_atomic(directory / "responses" / f"{job.token}.txt", raw)
-            job, report = checkpoint(directory)
+            jobs, report = checkpoint(directory)
 
-        while job and args.command == "run":
-            model = os.environ.get(f"NC_{job.role.upper()}_MODEL")
-            if not model:
+        while jobs and args.command == "run":
+            ready = [(job, os.environ.get(f"NC_{job.role.upper()}_MODEL")) for job in jobs]
+            ready = [(job, model) for job, model in ready if model]
+            if not ready:
                 break
-            print(f"Running {job.role}: {job.token}", flush=True)
-            raw = request_model(job, model)
-            write_atomic(directory / "responses" / f"{job.token}.txt", raw)
-            job, report = checkpoint(directory)
 
-        if job:
-            show_job(directory, job)
+            def answer(pair):
+                job, model = pair
+                print(f"Running {job.role}: {job.token}", flush=True)
+                try:
+                    write_atomic(directory / "responses" / f"{job.token}.txt", request_model(job, model))
+                    return None
+                except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                    return f"{job.token}: {exc}"
+
+            with ThreadPoolExecutor(max_workers=max(1, PARALLEL)) as pool:
+                errors = [error for error in pool.map(answer, ready) if error]
+            if errors:
+                raise ValueError("; ".join(errors))
+            jobs, report = checkpoint(directory)
+            if jobs and all(not os.environ.get(f"NC_{job.role.upper()}_MODEL") for job in jobs):
+                break
+
+        if jobs:
+            show_job(directory, jobs)
         else:
             export(directory, report)
             (directory / "pending-prompt.txt").unlink(missing_ok=True)
