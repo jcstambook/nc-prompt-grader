@@ -167,19 +167,32 @@ def evaluate(candidate, stage, topics, target, seen=()):
     visible = [{field: item[field] for field in item_fields} for item in items.values()]
 
     blind, panel, audits = {}, {}, {}
+    calibration = current_calibration()
     if items:
         options_only = [{"slot": q["slot"], "columns": q["columns"], "options": q["options"]} for q in visible]
-        jobs = [Job(f"{name}-{'solve' if role == 'solver' else role}", role, text,
-                    {"questions": options_only if role == "cue" else visible})
-                for role, text in PANEL_ROLES.items()]
-        answers = yield jobs
-        panel = {job.role: records(raw, "reviews", count) for job, raw in zip(jobs, answers)}
+        if calibration:
+            # Calibrated (calibrate.py fit passed acceptance): the solver ladder replaces skimmer/novice, and its
+            # top rung is the expert whose answer must match the key.
+            import calibrate
+            jobs = [Job(f"{name}-{rung}", f"ladder_{rung}", calibrate.rung_prompt(rung),
+                        {"questions": options_only if rung == "cue" else visible}) for rung in calibrate.RUNGS]
+            answers = yield jobs
+            ladder = {job.role.removeprefix("ladder_"): records(raw, "reviews", count) for job, raw in zip(jobs, answers)}
+            panel = {"solver": ladder[calibrate.EXPERT], "cue": ladder["cue"], "ladder": ladder}
+            shortcut_reviews = {rung: list(ladder[rung].values()) for rung in calibrate.RUNGS[:4]}
+        else:
+            jobs = [Job(f"{name}-{'solve' if role == 'solver' else role}", role, text,
+                        {"questions": options_only if role == "cue" else visible})
+                    for role, text in PANEL_ROLES.items()]
+            answers = yield jobs
+            panel = {job.role: records(raw, "reviews", count) for job, raw in zip(jobs, answers)}
+            shortcut_reviews = {role: list(panel[role].values()) for role in ("skimmer", "novice")}
         blind = panel["solver"]
         audits = records((yield Job(f"{name}-audit", "auditor", AUDIT, {
             "assigned_topics": dict(enumerate(topics, 1)),
             "questions_with_key": list(items.values()),
             "blind_reviews": list(blind.values()),
-            "shortcut_reviews": {role: list(panel[role].values()) for role in ("skimmer", "novice")},
+            "shortcut_reviews": shortcut_reviews,
         })), "reviews", count)
 
     results = []
@@ -212,11 +225,23 @@ def evaluate(candidate, stage, topics, target, seen=()):
         )
         if item and not valid_dimensions:
             failures.append("invalid_dimension_scores")
-        shortcut = {role: panel.get(role, {}).get(slot, {}).get("answer") for role in ("skimmer", "novice")}
-        shortcut = {role: answer if letter(answer) else None for role, answer in shortcut.items()}
-        disc = discrimination(item, shortcut) if item else 0
-        if item and not failures and disc < MIN_DISCRIMINATION:
-            failures.append("not_discriminating")
+        predicted = None
+        if "ladder" in panel:
+            import calibrate
+            shortcut = {rung: panel["ladder"][rung].get(slot, {}).get("answer") for rung in calibrate.RUNGS}
+            shortcut = {rung: answer if letter(answer) else None for rung, answer in shortcut.items()}
+            disc = 0
+            if item:
+                predicted = calibrate.predict(calibration["coefficients"], calibrate.features(item["answer"], shortcut))
+                disc = difficulty_band(predicted)
+                if not failures and predicted > TOO_EASY_PCT:
+                    failures.append("too_easy")
+        else:
+            shortcut = {role: panel.get(role, {}).get(slot, {}).get("answer") for role in ("skimmer", "novice")}
+            shortcut = {role: answer if letter(answer) else None for role, answer in shortcut.items()}
+            disc = discrimination(item, shortcut) if item else 0
+            if item and not failures and disc < MIN_DISCRIMINATION:
+                failures.append("not_discriminating")
         if item and not failures and dimensions["niche"] < MIN_NICHE:
             failures.append("textbook_case")
         fingerprint = normalize(audit["fingerprint"]) if has_text(audit.get("fingerprint")) else ""
@@ -231,14 +256,28 @@ def evaluate(candidate, stage, topics, target, seen=()):
             known.update(identities)
         score = 0 if failures else round(sum(
             dimensions[field] * weight / TOP_SCORE for field, weight in DIMENSIONS.items()
-        ) + disc * MEASURED["discrimination"] / TOP_SCORE, 2)
+        ) + disc * MEASURED["difficulty"] / TOP_SCORE, 2)
         results.append({
             "slot": slot, "topic": topic, "score": score, "failures": failures,
-            "discrimination": disc, "shortcut": shortcut,
+            "discrimination": disc, "predicted_pct": predicted, "shortcut": shortcut,
             "qualifies": not failures and score >= target,
             "identities": sorted(identities), "item": item, "blind": solved, "audit": audit,
         })
     return results
+
+
+# Predicted share of real students answering right (calibrate.py). Bands: 3 = <=20%, 2 = <=35%, 1 = <=50%.
+TOO_EASY_PCT = 35
+
+
+def difficulty_band(predicted):
+    return 3 if predicted <= 20 else 2 if predicted <= TOO_EASY_PCT else 1 if predicted <= 50 else 0
+
+
+def current_calibration():
+    """An accepted calibration, or None (then the skimmer/novice panel scores difficulty)."""
+    import calibrate
+    return calibrate.load_calibration()
 
 
 def discrimination(item, shortcut):
@@ -284,6 +323,7 @@ def feedback(summary):
         "item_feedback": [
             {"score": result["score"], "repair": str(result["audit"].get("repair", ""))[:600],
              "key": (result["item"] or {}).get("answer"), "shortcut_answers": result.get("shortcut"),
+             "predicted_pct_correct": result.get("predicted_pct"),
              "failures": result["failures"]}
             for result in summary["results"]
         ],
@@ -501,6 +541,14 @@ def request_model(job, model):
     return content
 
 
+def role_model(role):
+    model = os.environ.get(f"NC_{role.upper()}_MODEL")
+    if not model and role.startswith("ladder_"):
+        import calibrate
+        model = calibrate.rung_model(role.removeprefix("ladder_"))
+    return model
+
+
 def bounded(lower, upper):
     def parse(value):
         number = int(value)
@@ -549,7 +597,7 @@ def main(argv=None):
             jobs, report = checkpoint(directory)
 
         while jobs and args.command == "run":
-            ready = [(job, os.environ.get(f"NC_{job.role.upper()}_MODEL")) for job in jobs]
+            ready = [(job, role_model(job.role)) for job in jobs]
             ready = [(job, model) for job, model in ready if model]
             if not ready:
                 break
@@ -568,7 +616,7 @@ def main(argv=None):
             if errors:
                 raise ValueError("; ".join(errors))
             jobs, report = checkpoint(directory)
-            if jobs and all(not os.environ.get(f"NC_{job.role.upper()}_MODEL") for job in jobs):
+            if jobs and all(not role_model(job.role) for job in jobs):
                 break
 
         if jobs:

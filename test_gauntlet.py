@@ -1,4 +1,6 @@
 import contextlib
+import os
+os.environ["NC_CALIBRATION"] = "/nonexistent/calibration.json"  # these tests cover the uncalibrated panel
 from io import StringIO
 import json
 from pathlib import Path

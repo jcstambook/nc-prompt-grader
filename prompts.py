@@ -36,7 +36,8 @@ GATES = ("correct", "single_best", "fair")
 # Each score is 0-3. Judged dimensions (auditor) + the measured one sum to 100.
 # 2026-12-12 (Carter): "not difficult enough. should test in more niche situations" -> niche score.
 DIMENSIONS = {"reasoning": 25, "lookalikes": 20, "data": 10, "clarity": 5, "niche": 10}
-MEASURED = {"discrimination": 30}
+# "difficulty" = predicted % correct band once calibrate.py is accepted, else skimmer/novice discrimination.
+MEASURED = {"difficulty": 30}
 # A question can't pass unless both shortcut solvers miss it (discrimination >= 2).
 MIN_DISCRIMINATION = 2
 # A classic textbook vignette can't pass however well it is built (niche >= 2).
@@ -64,7 +65,7 @@ REWORK = """Suggest three improved methods for a question-writing prompt. The wr
 - repair: keep what worked in the best parent and fix its assigned weakness.
 - mutate: a different way of building the deciding detail and the look-alike options.
 - blend: combine the strengths of both parents.
-The goal is questions that separate the top 1% of students from the median: the median student's first impression must land on a specific trap, and only a full chain of reasoning reaches the key. item_feedback shows, per question, what the skimmer and novice answered; a question either of them got right was not hard enough, and an options-only guess that hit the key means the options leak it. Classic textbook scenarios are too easy: push each question into a niche situation where the memorized rule breaks.
+The goal is questions that separate the top 1% of students from the median: the median student's first impression must land on a specific trap, and only a full chain of reasoning reaches the key. item_feedback shows, per question, what the skimmer and novice answered; a question either of them got right was not hard enough, and an options-only guess that hit the key means the options leak it. When predicted_pct_correct is present it is the share of real students predicted to get the question right (fit on real board questions): drive it down. Classic textbook scenarios are too easy: push each question into a niche situation where the memorized rule breaks.
 Each method is at most 400 characters of plain steps; each verification is one check of at most 160 characters that says what to compare and how to tell it passed. No topic-specific content, sample questions or numbers. If "inspiration" is present, it holds prompts Carter pasted as the main source: build each method mainly from their techniques, rewritten as method steps, and keep their spirit over the parents' when the two conflict.
 Return only JSON {"repair":{"target":"<assigned target>","method":"...","verification":"..."},"mutate":{...},"blend":{...}}."""
 
