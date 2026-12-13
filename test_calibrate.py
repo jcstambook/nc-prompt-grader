@@ -7,6 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 os.environ["NC_CALIBRATION"] = "/nonexistent/calibration.json"
+import tempfile as _tempfile
+os.environ["NC_BAR"] = os.path.join(_tempfile.mkdtemp(), "bar.json")  # never the real ratchet
 
 import anchors
 import calibrate
@@ -146,7 +148,7 @@ class LadderTests(unittest.TestCase):
 
 def run_calibrated(answers_by_rung, key="A", niche=3):
     """Drive evaluate() through one slot with an accepted calibration and a given ladder pattern."""
-    from test_gauntlet import audit, item
+    from test_gauntlet import audit, finish, item
     calibration = {"coefficients": TRUE, "cv": {"n": 150, "spearman": 0.7, "mae": 10}}
     with patch("gauntlet.current_calibration", return_value=calibration):
         workflow = evaluate(Candidate("c", ""), "test", PANELS[0][:1], QUALITY_TARGET)
@@ -162,11 +164,7 @@ def run_calibrated(answers_by_rung, key="A", niche=3):
         workflow.send(replies)
         review = audit(1, "x")
         review["dimensions"]["niche"] = niche
-        try:
-            workflow.send({"reviews": [review]})
-        except StopIteration as done:
-            return roles, done.value[0]
-    raise AssertionError("evaluate did not finish")
+        return roles, finish(workflow, {"reviews": [review]})[0]
 
 
 class CalibratedGauntletTests(unittest.TestCase):

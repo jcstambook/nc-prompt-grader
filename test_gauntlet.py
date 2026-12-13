@@ -1,6 +1,8 @@
 import contextlib
 import os
-os.environ["NC_CALIBRATION"] = "/nonexistent/calibration.json"  # these tests cover the uncalibrated panel
+os.environ["NC_CALIBRATION"] = "/nonexistent/calibration.json"
+import tempfile as _tempfile
+os.environ["NC_BAR"] = os.path.join(_tempfile.mkdtemp(), "bar.json")  # never the real ratchet  # these tests cover the uncalibrated panel
 from io import StringIO
 import json
 from pathlib import Path
@@ -46,8 +48,22 @@ def audit(slot, fingerprint):
     return {
         "slot": slot, "gates": dict.fromkeys(GATES, True),
         "dimensions": dict.fromkeys(DIMENSIONS, 3), "evidence": "fixture",
-        "repair": "fixture", "fingerprint": fingerprint,
+        "repair": "fixture", "fingerprint": fingerprint, "ablated_stem": f"Stripped stem {slot}",
     }
+
+
+def finish(workflow, audit_reply, stripped="B"):
+    """Send the audit, answer the ablation step (the expert misses by default), return evaluate()'s results.
+    stripped: one letter for every question, or {slot: letter}."""
+    job = workflow.send(audit_reply)
+    assert job.role == "ablation", job.role
+    reviews = [dict(solution(q["slot"]), answer=stripped.get(q["slot"], "B") if isinstance(stripped, dict) else stripped)
+               for q in job.data["questions"]]
+    try:
+        workflow.send({"reviews": reviews})
+    except StopIteration as done:
+        return done.value
+    raise AssertionError("evaluate did not finish")
 
 
 class EvaluationTests(unittest.TestCase):
@@ -68,9 +84,7 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(job.role, "auditor")
         second = audit(2, "second")
         second["gates"]["single_best"] = False
-        with self.assertRaises(StopIteration) as done:
-            workflow.send({"reviews": [audit(1, "first"), second, audit(3, "third")]})
-        results = done.exception.value
+        results = finish(workflow, {"reviews": [audit(1, "first"), second, audit(3, "third")]})
         self.assertEqual([row["score"] for row in results], [100, 0, 0, 0, 0])
         self.assertEqual([row["failures"] for row in results], [
             [], ["single_best"], ["independent_solution"],
@@ -84,13 +98,77 @@ class EvaluationTests(unittest.TestCase):
         next(workflow)
         workflow.send({"items": [item(1, "a"), item(2, "b"), item(3, "c")]})
         workflow.send(panel([solution(1), solution(2), solution(3)]))
-        with self.assertRaises(StopIteration) as done:
-            workflow.send({"reviews": [
-                audit(1, "Prior fingerprint"), audit(2, "New fingerprint"), audit(3, "New fingerprint"),
-            ]})
-        self.assertEqual([row["failures"] for row in done.exception.value], [
+        results = finish(workflow, {"reviews": [
+            audit(1, "Prior fingerprint"), audit(2, "New fingerprint"), audit(3, "New fingerprint"),
+        ]})
+        self.assertEqual([row["failures"] for row in results], [
             ["repeated_item"], [], ["repeated_item"],
         ])
+
+
+def board_row(name, scores, strategy="method"):
+    results = [{"score": score, "qualifies": score >= 85, "failures": []} for score in scores]
+    return {"candidate": name, "strategy": strategy, "qualifying": sum(r["qualifies"] for r in results),
+            "slots": len(scores), "results": results}
+
+
+class RatchetTests(unittest.TestCase):
+    def test_promotion_raises_the_bar_by_at_most_a_step_and_never_lowers_it(self):
+        bar = gauntlet.load_bar("/nonexistent/bar.json")
+        self.assertEqual(bar["target"], QUALITY_TARGET)
+        won = {"holdout": [board_row("r3-blend", [96, 95, 90, 70])], "promoted": True}
+        bar = gauntlet.ratchet(bar, won, "run-1", "2026-12-13")
+        self.assertEqual(bar["target"], QUALITY_TARGET + gauntlet.RATCHET_STEP)  # median 95, capped at +3
+        self.assertEqual(bar["champion"]["strategy"], "method")
+        self.assertIs(gauntlet.ratchet(bar, won, "run-1", "2026-12-14"), bar, "same run is not counted twice")
+        lost = {"holdout": [board_row("champion", [80, 70])], "promoted": False}
+        after = gauntlet.ratchet(bar, lost, "run-2", "2026-12-14")
+        self.assertEqual(after["target"], bar["target"])
+        self.assertEqual(after["champion"], bar["champion"])
+        capped = {**bar, "target": 96}
+        self.assertEqual(gauntlet.ratchet(capped, {**won, "holdout": [board_row("x", [100, 100])]}, "run-3", "d")["target"],
+                         gauntlet.MAX_BAR)
+
+    def test_champion_competes_and_init_uses_the_bar(self):
+        with TemporaryDirectory() as tmp:
+            bar_path = Path(tmp) / "bar.json"
+            bar_path.write_text(json.dumps({"target": 91, "champion": {"strategy": "Old champion method."}, "history": []}))
+            with contextlib.redirect_stdout(StringIO()):
+                self.assertEqual(main(["init", str(Path(tmp) / "run"), "--items", "3", "--bar", str(bar_path)]), 0)
+            config = json.loads((Path(tmp) / "run" / "config.json").read_text())
+            self.assertEqual(config["target"], 91)
+            self.assertEqual(config["champion"]["strategy"], "Old champion method.")
+            jobs, _ = checkpoint(Path(tmp) / "run")
+            self.assertTrue(any("Old champion method." in job.text for job in jobs), "champion generates in round 1")
+
+
+class AblationTests(unittest.TestCase):
+    def start(self):
+        workflow = evaluate(Candidate("c", ""), "test", PANELS[0][:2], QUALITY_TARGET)
+        next(workflow)
+        workflow.send({"items": [item(1, "a"), item(2, "b")]})
+        workflow.send(panel([solution(1), solution(2)]))
+        return workflow
+
+    def test_still_solvable_without_the_deciding_detail_is_a_shortcut(self):
+        results = finish(self.start(), {"reviews": [audit(1, "one"), audit(2, "two")]}, {1: "A", 2: "B"})
+        self.assertEqual([r["failures"] for r in results], [["shortcut_path"], []])
+        self.assertEqual(results[0]["score"], 0)
+        self.assertEqual(results[1]["ablation_answer"], "B")
+
+    def test_expert_sees_only_the_stripped_stem(self):
+        workflow = self.start()
+        job = workflow.send({"reviews": [audit(1, "one"), audit(2, "two")]})
+        self.assertEqual(job.role, "ablation")
+        self.assertEqual([q["stem"] for q in job.data["questions"]], ["Stripped stem 1", "Stripped stem 2"])
+        self.assertNotIn("Fixture stem", job.text)
+        self.assertNotIn('"answer"', job.text.split("Input data")[1])
+
+    def test_missing_or_unchanged_ablation_fails_the_item(self):
+        unchanged = audit(2, "two")
+        unchanged["ablated_stem"] = item(2, "b")["stem"]  # auditor copied the stem: nothing was removed
+        results = finish(self.start(), {"reviews": [audit(1, "one"), unchanged]})
+        self.assertEqual([r["failures"] for r in results], [[], ["no_ablation"]])
 
 
 class PromptTests(unittest.TestCase):
@@ -145,18 +223,14 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(discrimination(key, {"skimmer": "D", "novice": "D"}), 3)
 
 
-def grade(reasoning, lookalikes, data, clarity, niche=3, **shortcut):
+def grade(reasoning, lookalikes, data, clarity, niche=3, stripped="B", **shortcut):
     workflow = evaluate(Candidate("c", ""), "test", PANELS[0][:1], QUALITY_TARGET)
     next(workflow)
     workflow.send({"items": [item(1, "a")]})
     workflow.send(panel([solution(1)], **shortcut))
     review = audit(1, "x")
     review["dimensions"] = dict(zip(DIMENSIONS, (reasoning, lookalikes, data, clarity, niche)))
-    try:
-        workflow.send({"reviews": [review]})
-    except StopIteration as done:
-        return done.value[0]
-    raise AssertionError("evaluate did not finish")
+    return finish(workflow, {"reviews": [review]}, stripped)[0]
 
 
 class ClaudeBackendTests(unittest.TestCase):
@@ -217,6 +291,8 @@ class TournamentTests(unittest.TestCase):
                 payload = {"reviews": [{"slot": q["slot"], "answer": "B", "why": "x"} for q in job.data["questions"]]}
             elif job.role == "cue":
                 payload = {"reviews": [{"slot": q["slot"], "answer": "C", "cue": "none"} for q in job.data["questions"]]}
+            elif job.role == "ablation":
+                payload = {"reviews": [dict(solution(q["slot"]), answer="B") for q in job.data["questions"]]}
             elif job.role == "auditor":
                 payload = {"reviews": [
                     audit(q["slot"], q["stem"]) for q in job.data["questions_with_key"]

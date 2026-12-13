@@ -30,6 +30,9 @@ Return only JSON {"reviews":[{"slot":1,"answer":"A","why":"one short sentence"}]
 CUE = """Each item below shows only the five answer options of a Step 1 question; the stem is hidden. Guess the keyed answer from the options alone (length, specificity, the odd one out, grammar, a pattern across options, an option that combines the others).
 Return only JSON {"reviews":[{"slot":1,"answer":"A","cue":"the cue you used, or none"}]}."""
 
+# Ablation: same blind solve, on stems whose deciding detail the auditor removed.
+ABLATE_PROMPT = BLIND
+
 PANEL_ROLES = {"solver": BLIND, "skimmer": SKIM, "novice": BLIND, "cue": CUE}
 
 GATES = ("correct", "single_best", "fair")
@@ -58,14 +61,14 @@ Scores, 0-3:
 - clarity: 0 confusing; 1 wordy or ambiguous; 2 clear; 3 clear and every detail is needed.
 - niche: 0 the classic vignette every review book uses for this topic; 1 a common variant; 2 an uncommon setting or combination of two conditions; 3 an edge case where the rule students memorize gives the wrong answer and only the underlying mechanism gets it right.
 
-Also give "evidence" (1-3 sentences naming the deciding detail and any error), "repair" (one concrete change that would raise the lowest score) and "fingerprint" (5-10 lowercase words naming the concept tested, no numbers).
-Return only JSON {"reviews":[{"slot":1,"gates":{"correct":true,"single_best":true,"fair":true},"dimensions":{"reasoning":2,"lookalikes":3,"data":2,"clarity":3,"niche":2},"evidence":"...","repair":"...","fingerprint":"..."}]}."""
+Also give "evidence" (1-3 sentences naming the deciding detail and any error), "repair" (one concrete change that would raise the lowest score), "fingerprint" (5-10 lowercase words naming the concept tested, no numbers) and "ablated_stem": the stem copied word for word except that the single deciding detail is removed or replaced with an uninformative normal value. Change nothing else.
+Return only JSON {"reviews":[{"slot":1,"gates":{"correct":true,"single_best":true,"fair":true},"dimensions":{"reasoning":2,"lookalikes":3,"data":2,"clarity":3,"niche":2},"evidence":"...","repair":"...","fingerprint":"...","ablated_stem":"..."}]}."""
 
 REWORK = """Suggest three improved methods for a question-writing prompt. The writer already gets the fixed rules and topics, so add only a method: how to build each question and how to check it.
 - repair: keep what worked in the best parent and fix its assigned weakness.
 - mutate: a different way of building the deciding detail and the look-alike options.
 - blend: combine the strengths of both parents.
-The goal is questions that separate the top 1% of students from the median: the median student's first impression must land on a specific trap, and only a full chain of reasoning reaches the key. item_feedback shows, per question, what the skimmer and novice answered; a question either of them got right was not hard enough, and an options-only guess that hit the key means the options leak it. When predicted_pct_correct is present it is the share of real students predicted to get the question right (fit on real board questions): drive it down. Classic textbook scenarios are too easy: push each question into a niche situation where the memorized rule breaks.
+The goal is questions that separate the top 1% of students from the median: the median student's first impression must land on a specific trap, and only a full chain of reasoning reaches the key. item_feedback shows, per question, what the skimmer and novice answered; a question either of them got right was not hard enough, and an options-only guess that hit the key means the options leak it. shortcut_path means the expert still reached the key with the deciding detail removed, so the question was answerable without the intended reasoning: make the key depend on that detail. When predicted_pct_correct is present it is the share of real students predicted to get the question right (fit on real board questions): drive it down. Classic textbook scenarios are too easy: push each question into a niche situation where the memorized rule breaks.
 Each method is at most 400 characters of plain steps; each verification is one check of at most 160 characters that says what to compare and how to tell it passed. No topic-specific content, sample questions or numbers. If "inspiration" is present, it holds prompts Carter pasted as the main source: build each method mainly from their techniques, rewritten as method steps, and keep their spirit over the parents' when the two conflict.
 Return only JSON {"repair":{"target":"<assigned target>","method":"...","verification":"..."},"mutate":{...},"blend":{...}}."""
 

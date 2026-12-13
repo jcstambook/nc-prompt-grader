@@ -8,6 +8,7 @@ const guidance = {
   generator: 'Paste this into NeuralConsult → Questions → Customization Notes (Basic, one question per listed topic). Finish the set, then use NC Keys → Export question set → Download JSON and paste that file here.',
   solver: 'Use a fresh model conversation for the blind solve. Give it only this prompt.',
   auditor: 'Send this prompt to a fresh model conversation to grade the questions.',
+  ablation: 'Use a fresh model conversation: the same blind solve, on stems with the deciding detail removed.',
   rewriter: 'Send this prompt to a fresh model conversation to create the next round of prompt strategies.',
 };
 
@@ -163,7 +164,8 @@ function showResults() {
   for (const [mode, champ] of Object.entries(state.champions || { neuralconsult: state.champion })) {
     const row = el('div', undefined, $('champion'));
     row.className = 'row';
-    el('p', modeLabel(mode) + ' champion · ' + champ.name, row).className = 'job-title';
+    const bar = state.bars?.[mode];
+    el('p', modeLabel(mode) + ' champion · ' + champ.name + (bar ? ' · bar ' + bar : ''), row).className = 'job-title';
     button('Copy ' + modeLabel(mode) + ' champion prompt', () => copy(champ.prompt), row);
   }
   const history = $('history');
@@ -175,6 +177,7 @@ function showResults() {
     el('summary', 'Run ' + run.number + ' · ' + modeLabel(run.mode) + ' · ' + new Date(run.finished).toLocaleDateString(), pane);
     el('p', (run.promoted ? 'Promoted ' : 'Retained ') + run.selected + ' as champion. Holdout leader · ' + run.leader, pane);
     if (run.decision) el('p', run.decision, pane).className = 'muted';
+    if (run.bar) el('p', run.bar.after > run.bar.before ? `Bar raised ${run.bar.before} → ${run.bar.after}` : `Bar held at ${run.bar.after}`, pane).className = 'muted';
     if (run.items.length) el('p', 'Practice set · ' + run.practiceSource, pane);
     el('h3', 'Holdout results', pane);
     board(run.rounds.at(-1), pane);

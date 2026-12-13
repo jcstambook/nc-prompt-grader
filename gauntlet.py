@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from datetime import date
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -16,13 +17,13 @@ from tempfile import NamedTemporaryFile
 from urllib.request import Request, urlopen
 
 from prompts import (
-    AUDIT, BASE, DIMENSIONS, GATES, ITEM_SCHEMA, MEASURED, MIN_DISCRIMINATION, MIN_NICHE, PANEL_ROLES, PANELS,
+    ABLATE_PROMPT, AUDIT, BASE, DIMENSIONS, GATES, ITEM_SCHEMA, MEASURED, MIN_DISCRIMINATION, MIN_NICHE, PANEL_ROLES, PANELS,
     QUALITY_TARGET, REWORK, SEEDS, topic_list,
 )
 
 
 LETTERS = "ABCDE"
-ROLES = ("generator", *PANEL_ROLES, "auditor", "rewriter")
+ROLES = ("generator", *PANEL_ROLES, "auditor", "ablation", "rewriter")
 PARALLEL = int(os.environ.get("NC_PARALLEL", "6"))
 MIN_QUALIFYING_FRACTION = 0.6
 BLIND_FIELDS = ("reasoning", "runner_up", "giveaway")
@@ -195,6 +196,19 @@ def evaluate(candidate, stage, topics, target, seen=()):
             "shortcut_reviews": shortcut_reviews,
         })), "reviews", count)
 
+    # Ablation (2026-12-13): the expert re-answers each stem with its deciding detail removed. Still reaching the
+    # key means the question never needed the intended reasoning (recall or pattern-match shortcut).
+    ablated = {}
+    if items:
+        stripped = {slot: audits[slot]["ablated_stem"] for slot, item in items.items()
+                    if has_text(audits.get(slot, {}).get("ablated_stem"))
+                    and normalize(audits[slot]["ablated_stem"]) != normalize(item["stem"])}
+        if stripped:
+            ablated = records((yield Job(f"{name}-ablate", "ablation", ABLATE_PROMPT, {"questions": [
+                {"slot": slot, "stem": text, "columns": items[slot]["columns"], "options": items[slot]["options"]}
+                for slot, text in stripped.items()
+            ]})), "reviews", count)
+
     results = []
     known = set(seen)
     for slot, topic in enumerate(topics, 1):
@@ -225,6 +239,12 @@ def evaluate(candidate, stage, topics, target, seen=()):
         )
         if item and not valid_dimensions:
             failures.append("invalid_dimension_scores")
+        if item and not failures:
+            stripped_answer = ablated.get(slot, {}).get("answer")
+            if not letter(stripped_answer):
+                failures.append("no_ablation")
+            elif stripped_answer == item["answer"]:
+                failures.append("shortcut_path")
         predicted = None
         if "ladder" in panel:
             import calibrate
@@ -260,6 +280,7 @@ def evaluate(candidate, stage, topics, target, seen=()):
         results.append({
             "slot": slot, "topic": topic, "score": score, "failures": failures,
             "discrimination": disc, "predicted_pct": predicted, "shortcut": shortcut,
+            "ablation_answer": ablated.get(slot, {}).get("answer"),
             "qualifies": not failures and score >= target,
             "identities": sorted(identities), "item": item, "blind": solved, "audit": audit,
         })
@@ -356,9 +377,48 @@ def proposal_text(proposal):
     return proposal.strip() if has_text(proposal) and len(proposal) <= 630 else ""
 
 
+# Ratchet (2026-12-13, Carter: "keeps the prompts constantly refining to a high bar"). bar.json carries the
+# champion and the pass mark between tournaments. The champion competes in every new tournament and is
+# re-measured on the holdout; a challenger is promoted only by outranking it there, and each promotion raises
+# the mark to the new champion's median qualifying score (at most +RATCHET_STEP, capped at MAX_BAR). It never
+# goes down, so each champion has to beat a better one than the last.
+BAR_FILE = Path(os.environ.get("NC_BAR", Path(__file__).resolve().parent / "bar.json"))
+MAX_BAR, RATCHET_STEP = 97, 3
+
+
+def load_bar(path=None):
+    try:
+        bar = json.loads(Path(path or BAR_FILE).read_text())
+    except (OSError, ValueError):
+        bar = {}
+    return {"target": max(QUALITY_TARGET, bar.get("target", QUALITY_TARGET)),
+            "champion": bar.get("champion"), "history": bar.get("history", [])}
+
+
+def ratchet(bar, report, run_id, today):
+    """New bar after a finished tournament. Same run twice changes nothing."""
+    if any(entry.get("run") == run_id for entry in bar["history"]):
+        return bar
+    leader = report["holdout"][0]
+    before = bar["target"]
+    entry = {"run": run_id, "date": today, "leader": leader["candidate"], "target_before": before,
+             "promoted": bool(report.get("promoted"))}
+    bar = {**bar, "history": [*bar["history"], entry]}
+    if entry["promoted"]:
+        passed = sorted(r["score"] for r in leader["results"] if r["qualifies"])
+        median = passed[len(passed) // 2] if passed else before
+        bar["target"] = min(MAX_BAR, max(before, min(before + RATCHET_STEP, int(median))))
+        bar["champion"] = {"strategy": leader["strategy"], "qualifying": leader["qualifying"],
+                           "slots": leader["slots"], "median": median, "promoted": today, "run": run_id}
+    entry["target_after"] = bar["target"]
+    return bar
+
+
 def tournament(config):
     rounds, count, target = (config[key] for key in ("rounds", "items", "target"))
     candidates = {name: Candidate(name, strategy) for name, strategy in SEEDS.items()}
+    if (config.get("champion") or {}).get("strategy") is not None:
+        candidates["champion"] = Candidate("champion", config["champion"]["strategy"])
     baseline = candidates["baseline"]
     development = []
     identities_seen = {}
@@ -398,6 +458,8 @@ def tournament(config):
             candidates[name] = Candidate(name, strategy.strip(), tuple(parent.name for parent in lineage))
 
     finalists = {candidate.name: candidate for candidate in [baseline, *parents]}
+    if "champion" in candidates and "champion" not in finalists:
+        finalists["champion"] = candidates["champion"]  # re-measured on the holdout under today's bar
     final = []
     development_identities = set().union(*identities_seen.values())
     everyone = yield from lockstep([
@@ -411,6 +473,8 @@ def tournament(config):
         "config": config, "development": development, "holdout": board,
         "leader": leader["candidate"],
         "qualified_winner": leader["qualifying"] / count >= MIN_QUALIFYING_FRACTION,
+        # Promotion = a qualified leader that outranked the sitting champion on the holdout.
+        "promoted": leader["qualifying"] / count >= MIN_QUALIFYING_FRACTION and leader["candidate"] != "champion",
     }
 
 
@@ -474,6 +538,14 @@ def export(directory, report):
     write_atomic(directory / "solutions.json", as_json({"solutions": solutions}) + "\n")
     status = "Qualified winner" if report["qualified_winner"] else "Leader below the qualification threshold"
     print(f"{status}: {report['leader']}")
+    bar_path = Path(report["config"].get("bar") or BAR_FILE)
+    bar = ratchet(load_bar(bar_path), report, str(directory.resolve()), date.today().isoformat())
+    write_atomic(bar_path, as_json(bar) + "\n")
+    last = bar["history"][-1]
+    if last["promoted"]:
+        print(f"Promoted {report['leader']} to champion; bar {last['target_before']} → {last['target_after']}")
+    else:
+        print(f"No promotion; bar stays {bar['target']}")
     for row in report["holdout"]:
         print(f"  {row['candidate']}: {row['qualifying']}/{row['slots']} at target, "
               f"lower quartile {row['lower_quartile']:g}, mean {row['mean']:g}")
@@ -543,6 +615,11 @@ def request_model(job, model):
 
 def role_model(role):
     model = os.environ.get(f"NC_{role.upper()}_MODEL")
+    if not model and role == "ablation":  # the expert answers the stripped stems
+        model = os.environ.get("NC_SOLVER_MODEL")
+        if not model and current_calibration():
+            import calibrate
+            model = calibrate.rung_model(calibrate.EXPERT)
     if not model and role.startswith("ladder_"):
         import calibrate
         model = calibrate.rung_model(role.removeprefix("ladder_"))
@@ -566,8 +643,10 @@ def main(argv=None):
     init.add_argument("--items", type=bounded(3, 6), default=6, help="slots per candidate per panel")
     init.add_argument("--inspiration", type=Path, action="append", default=[],
                       help="a prompt file the rewriter treats as its main source (repeatable)")
-    init.add_argument("--quality-target", "--target", dest="target", type=bounded(1, 100), default=QUALITY_TARGET,
-                      help="minimum structural question-quality score")
+    init.add_argument("--quality-target", "--target", dest="target", type=bounded(1, 100), default=None,
+                      help="minimum question score (default: the ratcheted bar in bar.json)")
+    init.add_argument("--bar", type=Path, default=None, help="ratchet file (default: bar.json beside this script)")
+    init.add_argument("--no-champion", action="store_true", help="leave the sitting champion out of this run")
     step = commands.add_parser("step", help="write the next prompt or export the finished report")
     submit = commands.add_parser("submit", help="save an externally generated response")
     run = commands.add_parser("run", help="automate configured roles and pause at the next manual role")
@@ -581,7 +660,12 @@ def main(argv=None):
         if args.command == "init":
             directory.mkdir(parents=True)
             (directory / "responses").mkdir()
-            config = {key: getattr(args, key) for key in ("rounds", "items", "target")}
+            bar_path = (args.bar or BAR_FILE).resolve()
+            bar = load_bar(bar_path)
+            config = {key: getattr(args, key) for key in ("rounds", "items")}
+            config["target"] = args.target if args.target is not None else bar["target"]
+            config["bar"] = str(bar_path)
+            config["champion"] = None if args.no_champion else bar["champion"]
             config["inspiration"] = [{"label": path.stem, "text": path.read_text().strip()} for path in args.inspiration]
             write_atomic(directory / "config.json", as_json(config) + "\n")
 
